@@ -14,7 +14,7 @@ container, seccomp, chroot or user-namespace use anywhere in `src/`.
 
 What stands between a model's `Bash` call and the shell is policy, not isolation:
 
-1. PreToolUse hooks (`ShellSafetyHook`, `SensitiveFileGuardHook`, `RateLimitHook`:
+1. PreToolUse hooks (`SensitiveFileGuardHook`, `ShellSafetyHook`, `RateLimitHook`:
    60 shell calls per minute) and `canUseTool` (PolicyEngine path/command checks
    via `src/security/shell-validator.ts`, capability tokens, channel allowlists).
 2. For the Ollama provider, the tool itself: `Bash` in
