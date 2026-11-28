@@ -328,6 +328,14 @@ export interface TaskContext {
     input_schema: Record<string, unknown>;
     handler: (input: Record<string, unknown>) => Promise<unknown>;
   }>;
+  /**
+   * #279: external MCP connectors from `[mcp.servers]` (Gmail, Drive, …).
+   * claude-sdk hands them to the SDK; ollama connects them through
+   * ExternalMcpHub. Either way their tools are `mcp__<server>__<tool>` and pass
+   * the same PreToolUse + canUseTool chain as every other tool. Ignored when
+   * `disableTools` is set.
+   */
+  mcpServers?: Record<string, McpServerEntry>;
   /** SDK canUseTool callback — enforces policy on every tool call */
   canUseTool?: (
     toolName: string,

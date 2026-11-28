@@ -88,3 +88,28 @@ describe('#265 classifyByEffect', () => {
     expect(classifyByEffect(name)).toBeNull();
   });
 });
+
+describe('#279 multi-purpose connector tools are classified by their operation argument', () => {
+  const h = () => new IrreversibilityScorerHook({
+    scores: { ...DEFAULT_IRREVERSIBILITY_SCORES },
+    thresholds: { ...DEFAULT_IRREVERSIBILITY_THRESHOLDS },
+  });
+  const runArgs = (tool: string, args: Record<string, unknown>) =>
+    h().run({ jobId: 'op-arg-279', tool, arguments: args });
+
+  it('a delete through manage_event asks', async () => {
+    const res = await runArgs('mcp__google__manage_event', { action: 'delete', event_id: 'e1' });
+    expect(res.allow).toBe(false);
+    expect(res.reason).toMatch(/^approval_required:85/);
+  });
+
+  it('creating or updating an event runs unasked', async () => {
+    expect((await runArgs('mcp__google__manage_event', { action: 'create', summary: 'Lunch' })).allow).toBe(true);
+    expect((await runArgs('mcp__google__manage_event', { action: 'update', event_id: 'e1' })).allow).toBe(true);
+  });
+
+  it('an argument never loosens a tool whose name already classifies', async () => {
+    const res = await runArgs('mcp__google__send_gmail_message', { action: 'read', to: 'x@example.com' });
+    expect(res.allow).toBe(false);
+  });
+});

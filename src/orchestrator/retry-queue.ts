@@ -88,8 +88,12 @@ export class RetryQueue {
     const delayMs = Math.min(Math.pow(retryCount, 2) * 60 * 1000, MAX_BACKOFF_MS);
     const nextRunAt = new Date(Date.now() + delayMs);
 
+    // #279: connector config carries resolved `env:NAME` secrets (OAuth client
+    // secrets, API keys) and is re-read from config.toml on resume anyway, so it
+    // must never be written to the on-disk retry queue.
+    const { mcpServers: _omitMcpServers, ...persistable } = task;
     const entry: RetryEntry = {
-      task,
+      task: persistable,
       retryCount,
       lastError: error,
       nextRunAt
