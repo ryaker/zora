@@ -32,6 +32,8 @@ import {
 } from '../types.js';
 import { CircuitBreaker } from './circuit-breaker.js';
 import { buildZoraMcpServer } from '../tools/zora-mcp-server.js';
+import { toSdkMcpServers } from '../config/loader.js';
+import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import type { ZoraSdkHooks } from '../hooks/sdk-hook-bridge.js';
 import { buildEnforcedSdkOptions } from '../security/enforced-sdk-options.js';
 
@@ -367,7 +369,14 @@ export class ClaudeProvider implements LLMProvider {
     // when an Ollama-first router falls back to Claude) means SEC-23's
     // `toolSurface: 'none'`: no Zora tools, no built-ins, no inherited MCP.
     const noTools = task.disableTools === true;
-    const { mcpServers, toolNames: zoraToolNames } = buildZoraMcpServer(noTools ? undefined : task.customTools);
+    // #279: `[mcp.servers]` connectors are the base servers; zora-tools is
+    // merged over them so a configured server cannot shadow Zora's own.
+    const { mcpServers, toolNames: zoraToolNames } = noTools
+      ? buildZoraMcpServer(undefined)
+      : buildZoraMcpServer(
+        task.customTools,
+        task.mcpServers ? (toSdkMcpServers(task.mcpServers) as Record<string, McpServerConfig>) : undefined,
+      );
 
     // SEC-21: PreToolUse/PostToolUse hooks are the pre-execution layer. They run
     // ahead of canUseTool and a deny there is a real deny — the SDK never

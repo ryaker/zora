@@ -65,6 +65,7 @@ import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
 import { createSubagentTools } from '../tools/subagent-tool.js';
+import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { ValidationPipeline } from '../memory/validation-pipeline.js';
 import { ContextCompressor } from '../memory/context-compressor.js';
 import { ObservationStore } from '../memory/observation-store.js';
@@ -1386,6 +1387,9 @@ export class Orchestrator {
       grants: options.grants,
       errorBudget,
       customTools,
+      // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
+      // parsed and then dropped: no provider ever received them.
+      ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
       canUseTool: this._buildTokenAwareCanUseTool(jobId),
       sdkHooks: hookBridge.hooks,
     };
@@ -2212,6 +2216,9 @@ export class Orchestrator {
     const resumeContext: TaskContext = {
       ...context,
       canUseTool: this._buildTokenAwareCanUseTool(resumeJobId),
+      // #279: connectors come from current config, never from the persisted
+      // context (the retry queue strips them because they carry secrets).
+      ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
     };
 
     // Route to provider using the preserved classification (no re-classification)
@@ -2569,7 +2576,10 @@ export class Orchestrator {
     // whose backing store is not there.
     const graphTools = this._graphClient ? createGraphTools(this._graphClient) : [];
 
-    return [...permissionTools, ...memoryTools, ...graphTools, recallContextTool, ...skillTools, planWorkflowTool, ...subagentTools, ...spawnTools];
+    // #279: local speech-to-text. Read-only; checks its path against policy.
+    const transcribeTool = createTranscribeTool({ validatePath: (p) => this._policyEngine.validatePath(p) });
+
+    return [...permissionTools, ...memoryTools, ...graphTools, recallContextTool, ...skillTools, planWorkflowTool, ...subagentTools, ...spawnTools, transcribeTool];
   }
 
   /**

@@ -92,8 +92,24 @@ export function toolFilterMatches(filter: Iterable<string>, tool: string): boole
   for (const entry of filter) {
     const candidate = entry.trim().toLowerCase();
     if (candidate === full || candidate === base) return true;
+    // #279: `mcp__<server>__*` names every tool on one connector, so a channel
+    // capability set can grant "the google connector" without listing its ~40
+    // tools (and silently blocking each one the next release adds). Only a
+    // server-scoped wildcard exists: there is no bare `*` or `mcp__*`, and the
+    // server segment must be non-empty, so an entry can never widen to tools
+    // from a server it does not name.
+    const server = serverWildcard(candidate);
+    if (server !== null && full.startsWith(`mcp__${server}__`) && full.length > `mcp__${server}__`.length) {
+      return true;
+    }
   }
   return false;
+}
+
+/** `mcp__google__*` → `google`; anything else → null. */
+function serverWildcard(entry: string): string | null {
+  const m = /^mcp__([a-z0-9-]+(?:_[a-z0-9-]+)*)__\*$/.exec(entry);
+  return m ? m[1]! : null;
 }
 
 /**

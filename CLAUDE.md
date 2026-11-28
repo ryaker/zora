@@ -105,6 +105,10 @@ Non-negotiable invariants:
   same `TaskContext.sdkHooks` and `canUseTool` and fails closed (no
   `canUseTool` → deny). Zora tools reach the chain MCP-qualified, as on the SDK
   path. Guarded by `tests/security/ollama-tool-enforcement.test.ts`.
+- **Connectors go through the same chain.** `[mcp.servers]` reach the Claude SDK
+  natively and Ollama through `ExternalMcpHub` (`src/tools/external-mcp-hub.ts`),
+  which is transport only: its calls are authorised by `authorizeToolCall()`
+  first. Guarded by `tests/security/connector-tool-enforcement.test.ts` (#279).
 
 Built-in tool hooks, in registration order: `SensitiveFileGuard`, `ShellSafety`,
 `AuditLog`, `RateLimit`, `SecretRedact`, `IrreversibilityScorer`.
@@ -181,6 +185,7 @@ in `docs/reviews/2026-08-code-review.md`.
 | Architecture decisions | `docs/adr/ADR-001`–`ADR-009` |
 | Architecture (TOGAF, ontologies) | `docs/architecture/` |
 | Signal channel setup | `docs/SIGNAL_CHANNEL_SETUP.md` |
+| Connectors (Gmail, Drive, Calendar) | `docs/connectors/google-workspace.md` |
 | E2E / cross-LLM evaluation | `docs/testing/e2e-cross-llm-evaluation.md` |
 | Diagnosing a broken install | `docs/troubleshooting.md`, `zora-agent doctor` |
 | Review record (do not edit) | `docs/reviews/`, `docs/research/` |

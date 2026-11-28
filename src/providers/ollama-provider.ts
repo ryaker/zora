@@ -40,6 +40,7 @@ import { toolFilterMatches } from '../security/tool-names.js';
 import { authorizeToolCall, runPostToolUse, type ToolChain } from '../tools/enforced-tool-call.js';
 import { LOCAL_BUILTIN_TOOLS } from '../tools/local-builtin-tools.js';
 import { qualifyZoraToolName } from '../tools/zora-mcp-server.js';
+import { ExternalMcpHub, sharedExternalMcpHub } from '../tools/external-mcp-hub.js';
 import { PolicyEngine } from '../security/policy-engine.js';
 import { matchesSensitivePath } from '../hooks/built-in/sensitive-file-guard.js';
 
@@ -54,6 +55,11 @@ export interface OllamaProviderOptions {
   endpoint?: string;
   /** #254: working directory for Bash. Defaults to process.cwd(). */
   cwd?: string;
+  /**
+   * #279: MCP client for `[mcp.servers]` connectors (Gmail, Drive, …). Shared
+   * across tasks so each server is started once. Defaults to the process-wide hub.
+   */
+  mcpHub?: ExternalMcpHub;
   /**
    * #254: the resolved policy, for layer [1] (static tool bans), as
    * ClaudeProvider takes it. canUseTool and the hooks are unaffected by it.
@@ -116,6 +122,7 @@ export class OllamaProvider implements LLMProvider {
 
   /** Circuit breaker for failure tracking (PROV-02) */
   private readonly _circuitBreaker: CircuitBreaker;
+  private readonly _mcpHub: ExternalMcpHub;
 
   private _lastAuthStatus: AuthStatus | null = null;
   private _requestCount = 0;
@@ -139,7 +146,9 @@ export class OllamaProvider implements LLMProvider {
     this._allowPath = (p: string) =>
       matchesSensitivePath(p) === null && (engine ? engine.validatePath(p).allowed : true);
     this._circuitBreaker = new CircuitBreaker();
+    this._mcpHub = options.mcpHub ?? sharedExternalMcpHub();
   }
+
 
   async isAvailable(): Promise<boolean> {
     if (!this._config.enabled) return false;
@@ -223,7 +232,7 @@ export class OllamaProvider implements LLMProvider {
     this._requestCount++;
     this._lastRequestAt = new Date();
 
-    const tools = task.disableTools ? new Map<string, OllamaTool>() : this._buildTools(task);
+    const tools = task.disableTools ? new Map<string, OllamaTool>() : await this._buildTools(task);
     const chain: ToolChain = {
       disallowedTools: deriveDisallowedTools(this._policy),
       hooks: task.sdkHooks,
@@ -321,7 +330,7 @@ export class OllamaProvider implements LLMProvider {
    * which is exactly how the SDK path names them. Hooks, capability tokens and
    * channel allowlists therefore see the same string on both providers.
    */
-  private _buildTools(task: TaskContext): Map<string, OllamaTool> {
+  private async _buildTools(task: TaskContext): Promise<Map<string, OllamaTool>> {
     const banned = deriveDisallowedTools(this._policy);
     const tools = new Map<string, OllamaTool>();
     for (const t of LOCAL_BUILTIN_TOOLS) {
@@ -345,6 +354,20 @@ export class OllamaProvider implements LLMProvider {
           // JSON.stringify(undefined) is undefined; a tool message needs content.
           return typeof out === 'string' ? out : (JSON.stringify(out) ?? '');
         },
+      });
+    }
+    // #279: `[mcp.servers]` connectors. Offered and authorised under the same
+    // `mcp__<server>__<tool>` name the SDK path uses, so the hook chain, the
+    // `acts_as` send check and channel allowlists treat them identically. A
+    // name that collides with a built-in or Zora tool never replaces it.
+    for (const t of await this._mcpHub.listTools(task.mcpServers)) {
+      if (tools.has(t.qualifiedName)) continue;
+      if (toolFilterMatches(banned, t.qualifiedName)) continue;
+      tools.set(t.qualifiedName, {
+        chainName: t.qualifiedName,
+        description: t.description,
+        parameters: t.inputSchema,
+        run: (input, signal) => this._mcpHub.callTool(t, input, signal),
       });
     }
     return tools;

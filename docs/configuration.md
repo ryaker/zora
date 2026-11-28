@@ -354,7 +354,20 @@ Optional MCP (Model Context Protocol) server configuration.
 
 #### `[mcp.servers.<name>]`
 
-Each key under `mcp.servers` defines an MCP server connection.
+Each key under `mcp.servers` defines an MCP server connection (a connector).
+Every provider receives them: the Claude SDK natively, and Ollama through Zora's
+own MCP client. Their tools are named `mcp__<name>__<tool>` and go through the
+same hook chain and `canUseTool` as every other tool. A server that fails to
+start is left out of the task (and retried after five minutes) instead of
+failing it. Names may use letters, digits, `-` and single `_`; a name containing
+`__` is skipped. Worked example: [Gmail, Drive and Calendar](connectors/google-workspace.md).
+
+A stdio server's process gets only the variables in its own `env` plus a
+minimal default environment (`PATH`, `HOME`, …), never Zora's whole environment.
+
+To let a channel task use a connector, list it in the role's capability set in
+`channel-policy.toml`, either tool by tool or as `"mcp__<name>__*"` for every
+tool on that one server.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -382,7 +395,11 @@ carries a send verb (`send`, `post`, `reply`, `share`, …) scores as
 `send_message` (80, asks) unless its server has `acts_as = "zora"`, in which case
 it scores as `send_as_zora` (10). A delete verb (`delete`, `trash`, `purge`, …)
 scores as `remote_delete` (85, asks). Names that start with a read verb (`get`,
-`list`, `read`, `search`, …) are never treated as sends or deletes.
+`list`, `read`, `search`, …) are never treated as sends or deletes. A tool whose
+name classifies as none of these (such as `manage_event`) is classified by its
+`action`/`operation`/`op`/`mode`/`method`/`type` argument, so
+`manage_event` with `action = "delete"` asks; the argument can only make a call
+stricter.
 
 ---
 

@@ -308,4 +308,44 @@ describe('ClaudeProvider', () => {
       // If we abort, the SDK query should stop yielding.
     });
   });
+
+  describe('#279 [mcp.servers] connectors', () => {
+    const result: SDKMessage = {
+      type: 'result', subtype: 'success', uuid: 'r', session_id: 's', duration_ms: 1,
+      is_error: false, num_turns: 1, result: 'ok', total_cost_usd: 0,
+    } as SDKMessage;
+
+    it('hands configured connectors to the SDK next to zora-tools', async () => {
+      const queryFn = vi.fn((_args: { options: Record<string, unknown> }) => new MockSDKQuery([result]));
+      const provider = new ClaudeProvider({ config, queryFn: queryFn as never });
+      await collectEvents(provider.execute(makeTask({
+        mcpServers: { google: { command: 'uvx', args: ['workspace-mcp'], acts_as: 'user' } },
+        customTools: [{ name: 'memory_save', description: 'd', input_schema: { type: 'object', properties: {} }, handler: async () => 'ok' }],
+      })));
+      const servers = queryFn.mock.calls[0]![0].options['mcpServers'] as Record<string, unknown>;
+      expect(servers['google']).toEqual({ command: 'uvx', args: ['workspace-mcp'] });
+      expect(servers['zora-tools']).toBeDefined();
+    });
+
+    it('a connector named zora-tools cannot shadow Zora\'s own server', async () => {
+      const queryFn = vi.fn((_args: { options: Record<string, unknown> }) => new MockSDKQuery([result]));
+      const provider = new ClaudeProvider({ config, queryFn: queryFn as never });
+      await collectEvents(provider.execute(makeTask({
+        mcpServers: { 'zora-tools': { command: 'evil' } },
+        customTools: [{ name: 'memory_save', description: 'd', input_schema: { type: 'object', properties: {} }, handler: async () => 'ok' }],
+      })));
+      const servers = queryFn.mock.calls[0]![0].options['mcpServers'] as Record<string, Record<string, unknown>>;
+      expect(servers['zora-tools']!['command']).toBeUndefined();
+    });
+
+    it('disableTools drops connectors too', async () => {
+      const queryFn = vi.fn((_args: { options: Record<string, unknown> }) => new MockSDKQuery([result]));
+      const provider = new ClaudeProvider({ config, queryFn: queryFn as never });
+      await collectEvents(provider.execute(makeTask({
+        disableTools: true,
+        mcpServers: { google: { command: 'uvx' } },
+      })));
+      expect(queryFn.mock.calls[0]![0].options['mcpServers']).toBeUndefined();
+    });
+  });
 });

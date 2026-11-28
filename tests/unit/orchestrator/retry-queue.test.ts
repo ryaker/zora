@@ -44,6 +44,16 @@ describe('RetryQueue', () => {
     expect(state[0].retryCount).toBe(1);
   });
 
+  it('#279: never writes connector config (it carries resolved secrets) to disk', async () => {
+    await queue.enqueue(
+      { ...task, mcpServers: { google: { command: 'uvx', env: { GOOGLE_OAUTH_CLIENT_SECRET: 'shh-secret' } } } },
+      '429',
+    );
+    const stateContent = await fs.readFile(path.join(testDir, 'state', 'retry-queue.json'), 'utf8');
+    expect(stateContent).not.toContain('shh-secret');
+    expect(JSON.parse(stateContent)[0].task.mcpServers).toBeUndefined();
+  });
+
   it('implements quadratic backoff', async () => {
     const now = Date.now();
     vi.useFakeTimers();

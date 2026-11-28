@@ -44,6 +44,7 @@ import { ApprovalQueue, approvalConfigFrom } from '../core/approval-queue.js';
 import { runSecurityAuditSilent } from './security-commands.js';
 import { resolveDashboardToken } from "../config/dashboard-token.js";
 import { TelegramGateway, type TelegramConfig } from '../steering/telegram-gateway.js';
+import { sharedExternalMcpHub } from '../tools/external-mcp-hub.js';
 
 // Allow claude CLI to run as a subprocess even when launched from a Claude Code session.
 // Claude Code sets CLAUDECODE to prevent nesting, but the Zora daemon legitimately
@@ -504,6 +505,8 @@ async function main() {
         await agentBusClient.deregister();
         await dashboard.stop();
         await orchestrator.shutdown();
+        // #279: stop the `[mcp.servers]` connector processes Ollama started.
+        await sharedExternalMcpHub().closeAll();
       } catch (err) {
         log.error({ err: err instanceof Error ? err.message : String(err) }, 'Error during shutdown');
       }

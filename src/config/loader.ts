@@ -11,6 +11,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { parse as parseTOML } from 'smol-toml';
 import type { ZoraConfig, ProviderConfig, McpServerEntry, HookEventName } from '../types.js';
+import { isValidServerName } from '../tools/external-mcp-hub.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('config-loader');
@@ -257,6 +258,12 @@ export function toSdkMcpServers(
   const result: Record<string, Record<string, unknown>> = {};
 
   for (const [name, server] of Object.entries(servers)) {
+    // #279: same rule ExternalMcpHub applies, so a name means the same on
+    // both providers (a `__` would break `mcp__<server>__<tool>` parsing).
+    if (!isValidServerName(name)) {
+      log.warn({ server: name }, 'Skipping MCP server: name must be letters, digits, "-" or single "_"');
+      continue;
+    }
     if (server.type === 'stdio' || (!server.type && server.command)) {
       // stdio transport
       if (!server.command) {

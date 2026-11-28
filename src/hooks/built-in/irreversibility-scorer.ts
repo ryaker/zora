@@ -95,6 +95,8 @@ const TOOL_ACTION_MAP: Record<string, string> = {
   // Memory retrieval is a read (~5), not an unscored unknown action (#194c, #184 c).
   memory_search: 'read_file',
   recall_context: 'read_file',
+  // #279: reads a local audio file and returns text; writes only a temp file.
+  transcribe_audio: 'read_file',
   // ── git ──
   git_commit: 'git_commit',
   git_push: 'git_push',
@@ -198,6 +200,32 @@ export function classifyByEffect(
   return null;
 }
 
+/** Argument keys connectors use to pick the operation of a multi-purpose tool. */
+const OPERATION_KEYS = ['action', 'operation', 'op', 'mode', 'method', 'type'];
+
+/**
+ * #279: classify a multi-purpose tool (`manage_event`, `manage_task`) by the
+ * operation it was asked to perform. Only send/delete/credential/money effects
+ * are taken from the argument; anything else leaves the tool's own key, so an
+ * argument can make a call *stricter*, never looser.
+ */
+export function actionFromOperationArgument(
+  tool: string,
+  args: Record<string, unknown> | undefined,
+  selfIdentityServers: readonly string[] = [],
+): string | undefined {
+  if (!args) return undefined;
+  for (const key of OPERATION_KEYS) {
+    const value = args[key];
+    if (typeof value !== 'string' || value.length > 64) continue;
+    const effect = classifyByEffect(value.trim().toLowerCase());
+    if (effect === 'credential_change' || effect === 'money_movement' || effect === 'payment') return effect;
+    if (effect === 'delete') return 'remote_delete';
+    if (effect === 'send') return isSelfIdentityServer(tool, selfIdentityServers) ? 'send_as_zora' : 'send_message';
+  }
+  return undefined;
+}
+
 /** The server segment of `mcp__<server>__<tool>`, or undefined for a bare name. */
 function mcpServerOf(tool: string): string | undefined {
   const parts = tool.trim().split('__');
@@ -284,6 +312,13 @@ export class IrreversibilityScorerHook implements ToolHook {
 
   async run(ctx: ToolCallContext): Promise<ToolHookResult> {
     let actionKey = toolToAction(ctx.tool, this._config.selfIdentityServers);
+    // #279: one connector tool can do several things. workspace-mcp's
+    // `manage_event` creates, updates *and deletes* calendar events, chosen by
+    // an argument, so its name alone classifies as nothing and a delete would
+    // run unasked. When the name did not classify, read the operation argument.
+    if (actionKey === normalizeToolName(ctx.tool)) {
+      actionKey = actionFromOperationArgument(ctx.tool, ctx.arguments, this._config.selfIdentityServers) ?? actionKey;
+    }
     // #200: `passwd` and friends change a credential from the shell.
     if (actionKey === 'shell_exec' && typeof ctx.arguments?.['command'] === 'string'
       && SHELL_CREDENTIAL_CHANGE.test(ctx.arguments['command'])) {
