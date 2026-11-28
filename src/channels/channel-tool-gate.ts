@@ -8,6 +8,7 @@ import type { TaskContext } from '../types.js';
 import type { CapabilitySet } from '../types/channel.js';
 import { toolFilterMatches, DESTRUCTIVE_TOOL_NAMES, SHELL_TOOL_ALIASES } from '../security/tool-names.js';
 import { isChannelReadCommand } from '../security/shell-validator.js';
+import { withChannelBaseline, channelDenialMessage } from './channel-tool-access.js';
 import { channelReadCommandsAllowed } from './channel-manager.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -16,7 +17,7 @@ const log = createLogger('channel-tool-gate');
 type CanUseTool = NonNullable<TaskContext['canUseTool']>;
 
 export function buildChannelCanUseTool(capability: CapabilitySet, existingCanUseTool?: CanUseTool): CanUseTool {
-  const allowedTools = new Set(capability.allowedTools);
+  const allowedTools = withChannelBaseline(capability.allowedTools);
   const readCommands = channelReadCommandsAllowed(capability);
   return async (toolName, input, opts) => {
     // #284: a read-only command (ls, cat, grep, find, …) from a
@@ -42,7 +43,7 @@ export function buildChannelCanUseTool(capability: CapabilitySet, existingCanUse
         { tool: toolName, channelId: capability.channelId, role: capability.role },
         'Tool blocked by channel capability set'
       );
-      return { behavior: 'deny', message: `Tool '${toolName}' is not permitted for your access level.` };
+      return { behavior: 'deny', message: channelDenialMessage(toolName, capability, 'tool') };
     }
     // Apply additional destructive ops check
     if (!capability.destructiveOpsAllowed) {
@@ -52,7 +53,7 @@ export function buildChannelCanUseTool(capability: CapabilitySet, existingCanUse
       // modify files with them. The shared list covers every alias once.
       if (toolFilterMatches(DESTRUCTIVE_TOOL_NAMES, toolName)) {
         log.warn({ tool: toolName }, 'Destructive op blocked — capability.destructiveOpsAllowed=false');
-        return { behavior: 'deny', message: `Destructive operation '${toolName}' not permitted for your access level.` };
+        return { behavior: 'deny', message: channelDenialMessage(toolName, capability, 'destructive') };
       }
     }
     // Delegate to existing policy canUseTool if present
