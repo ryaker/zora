@@ -19,7 +19,7 @@ export function buildChannelCanUseTool(capability: CapabilitySet, existingCanUse
   const allowedTools = new Set(capability.allowedTools);
   const readCommands = channelReadCommandsAllowed(capability);
   return async (toolName, input, opts) => {
-    // #284: a read-only command (ls, cat, grep, git status, …) from a
+    // #284: a read-only command (ls, cat, grep, find, …) from a
     // trusted sender skips the channel allowlist and the destructive-op
     // gate: reading is free. It still goes through PolicyEngine below
     // (allowed commands, denied paths), and the PreToolUse hooks have

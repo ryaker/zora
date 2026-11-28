@@ -21,8 +21,7 @@ describe('#284 isChannelReadCommand', () => {
     'cat README.md',
     'grep -rn "TODO" src',
     'find . -name "*.ts"',
-    'git status',
-    'git log --oneline -5',
+    'tail -n 50 zora.log',
     'ls ~/projects | grep zora',
     'du -sh ~/projects',
   ])('reads: %s', (cmd) => {
@@ -41,12 +40,27 @@ describe('#284 isChannelReadCommand', () => {
     ['cat $HOME/.env', 'variable'],
     ['find . -delete', 'find deletes'],
     ['find . -exec rm {} ;', 'find runs a program'],
-    ['sort -o out.txt in.txt', 'sort writes'],
     ['rg --pre sh x', 'rg runs a preprocessor'],
+    ['rg --pre=sh x', 'rg runs a preprocessor'],
+    ['rg --hostname-bin=sh x', 'rg runs a program'],
+    // #285 review: sort writes through -ofile, -uo, --out=, --outp.
+    ['sort -o out.txt in.txt', 'sort writes'],
+    ['sort -oout.txt in.txt', 'sort writes, attached value'],
+    ['sort -uo out.txt in.txt', 'sort writes, flag cluster'],
+    ['sort --out=out.txt in.txt', 'sort writes, abbreviated'],
+    ['sort --outp out.txt in.txt', 'sort writes, abbreviated'],
+    ['tree -R -H . .', 'tree re-runs itself with -o'],
+    ['file -C -m x', 'file compiles a magic file'],
+    ['date -s 2020-01-01', 'date sets the clock'],
+    // #285 review: git runs commands from a repo's own config, even for status.
+    ['git status', 'git runs repo-config commands'],
+    ['git log --oneline -5', 'git runs repo-config commands'],
     ['git push origin main', 'git writes'],
-    ['git -c core.pager=sh log', 'git config runs a program'],
-    ['git diff --output=x', 'git writes a file'],
-    ['git branch -D main', 'branch is not a read subcommand'],
+    ['git -c core.fsmonitor=sh status', 'git config runs a program'],
+    ['tail -f zora.log', 'never exits'],
+    ['tail -nF 5 zora.log', 'never exits, cluster'],
+    ['tail --follow zora.log', 'never exits'],
+    ['tail --fo zora.log', 'never exits, abbreviated'],
     ['/tmp/ls', 'path-qualified binary'],
     ['env', 'prints secrets'],
     ['printenv', 'prints secrets'],
@@ -99,6 +113,23 @@ describe('#284 channel tool gate', () => {
     expect(channelReadCommandsAllowed(cap('trusted_admin'))).toBe(true);
     expect(channelReadCommandsAllowed(cap('trusted_user'))).toBe(true);
     expect(channelReadCommandsAllowed(cap('read_only'))).toBe(false);
+  });
+});
+
+describe('#284 a read still meets PolicyEngine\'s denied paths', () => {
+  it('denies cat ~/.ssh/id_rsa from a channel', async () => {
+    const { PolicyEngine } = await import('../../../src/security/policy-engine.js');
+    const os = await import('node:os');
+    const engine = new PolicyEngine({
+      filesystem: { allowed_paths: [os.homedir()], denied_paths: ['~/.ssh'], resolve_symlinks: true, follow_symlinks: false },
+      shell: { mode: 'allowlist', allowed_commands: ['ls', 'cat'], denied_commands: [], split_chained_commands: true, max_execution_time: '1m' },
+      actions: { reversible: [], irreversible: [], always_flag: [] },
+      network: { allowed_domains: [], denied_domains: [], max_request_size: '1mb' },
+    });
+    const gate = buildChannelCanUseTool(cap('trusted_user'), engine.createCanUseTool());
+    expect(isChannelReadCommand('cat ~/.ssh/id_rsa')).toBe(true);
+    expect((await gate('Bash', { command: 'cat ~/.ssh/id_rsa' }, opts)).behavior).toBe('deny');
+    expect((await gate('Bash', { command: 'ls ~' }, opts)).behavior).toBe('allow');
   });
 });
 

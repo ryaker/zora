@@ -254,21 +254,27 @@ export function isReadOnlyCommand(command: string): boolean {
  */
 const CHANNEL_READ_COMMANDS = new Set([
   'ls', 'cat', 'head', 'tail', 'grep', 'rg', 'find', 'wc', 'pwd', 'stat',
-  'file', 'du', 'df', 'tree', 'which', 'date', 'whoami', 'sort', 'cut',
+  'du', 'df', 'which', 'whoami', 'cut',
 ]);
-
-/** git subcommands that only read. */
-const GIT_READ_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'show', 'ls-files', 'rev-parse', 'blame']);
+// #285 review, deliberately left out:
+//  - sort: GNU sort takes -ofile, -uo file, --out=file and --outp file, so no
+//    flag list can be sure it does not write.
+//  - tree: `-R -H` re-runs itself with `-o 00Tree.html` in every directory.
+//  - file (-C / --compile writes a magic file) and date (-s sets the clock):
+//    both take GNU-abbreviated long options, so drop them rather than chase
+//    every spelling.
+//  - git: even `git status` runs commands from a repo's own .git/config
+//    (core.fsmonitor, filter drivers, diff.external), and no flag disables
+//    repo-local config. Git reads need a hardened runner first.
 
 /** Per-command arguments that write, run another program, or delete. */
 const WRITING_ARGS: Record<string, RegExp> = {
   find: /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/,
-  sort: /^(-o|--output(=.*)?)$/,
-  rg: /^--pre(=.*)?$/,
-  tree: /^-o$/,
-  file: /^-C$/,
-  date: /^(-s|--set(=.*)?)$/,
-  git: /^(--output(=.*)?|--ext-diff|--textconv|-c|--exec-path(=.*)?|--git-dir(=.*)?|--work-tree(=.*)?)$/,
+  // --pre and --hostname-bin both run a program of the caller's choosing.
+  rg: /^--(pre|hostname-bin)(=.*)?$/,
+  // Never exits, so it would hold the task until it times out.
+  // Any short cluster containing f/F, and any --f… (GNU accepts --fo, --foll).
+  tail: /^(-[^-]*[fF]|--f.*)$/,
 };
 
 /**
@@ -278,7 +284,9 @@ const WRITING_ARGS: Record<string, RegExp> = {
  * chaining operator other than a plain pipe, any unknown command, and any
  * argument that makes a known command write or run something else, all make
  * it not a read. A plain pipe is allowed when every stage is a read, so
- * `ls ~/projects | grep zora` works.
+ * `ls ~/projects | grep zora` works. Commands whose writing flags GNU lets
+ * you abbreviate or attach (sort, file, date) are left out entirely (#285
+ * review), not filtered by flag.
  *
  * This only decides whether a command may skip the channel's tool allowlist.
  * PolicyEngine still validates it afterwards (allowed commands, denied paths),
@@ -295,12 +303,7 @@ export function isChannelReadCommand(command: string): boolean {
     // A path-qualified binary (/tmp/ls) is not the ls we vetted.
     if (base.includes('/')) return false;
     const writing = WRITING_ARGS[base];
-    if (base === 'git') {
-      const sub = tokens[1] ?? '';
-      if (!GIT_READ_SUBCOMMANDS.has(sub)) return false;
-    } else if (!CHANNEL_READ_COMMANDS.has(base)) {
-      return false;
-    }
+    if (!CHANNEL_READ_COMMANDS.has(base)) return false;
     if (writing && tokens.slice(1).some((t) => writing.test(t))) return false;
   }
   return true;

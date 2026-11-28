@@ -72,8 +72,8 @@ role = "read_only"
 #   the quarantine goal, so short chat messages ("hi, are you there?") are not
 #   reduced to an empty goal (#277). Default: on for trusted_admin and
 #   trusted_user, off for every other role, never for team mailboxes.
-# read_commands: run read-only shell commands (ls, cat, grep, find, git status,
-#   git log, plain pipes of these) without "bash" in tools (#284). Anything else
+# read_commands: run read-only shell commands (ls, cat, grep, find, head, tail,
+#   plain pipes of these; not git, which can run repo-config commands) without "bash" in tools (#284). Anything else
 #   still needs "bash" here. Default: on for trusted_admin and trusted_user, off
 #   for every other role and for team mailboxes.
 # memory_search, recall_context and graph_recall only read memory; list all
