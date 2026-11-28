@@ -43,6 +43,11 @@ export interface CapabilitySet {
    * other role; never for a team mailbox (see channel-manager.ts).
    */
   shareOriginalText?: boolean;
+  /**
+   * #284: run read-only shell commands without `bash` in allowedTools.
+   * Unset = on for trusted_admin / trusted_user, off for any other role.
+   */
+  readCommands?: boolean;
   paramConstraints?: {
     // Optional per-tool constraints (Tenuo-inspired)
     bash?: { commandAllowlist?: string[]; commandBlocklist?: string[] };
