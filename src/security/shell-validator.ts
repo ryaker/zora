@@ -246,3 +246,62 @@ export function isReadOnlyCommand(command: string): boolean {
   }
   return false;
 }
+
+/**
+ * #284 — commands a channel sender may run without `bash` in their capability
+ * set, because they only read. Narrower than READ_ONLY_COMMANDS (used for
+ * dry-run previews): no env/printenv (they print secrets) and no echo.
+ */
+const CHANNEL_READ_COMMANDS = new Set([
+  'ls', 'cat', 'head', 'tail', 'grep', 'rg', 'find', 'wc', 'pwd', 'stat',
+  'file', 'du', 'df', 'tree', 'which', 'date', 'whoami', 'sort', 'cut',
+]);
+
+/** git subcommands that only read. */
+const GIT_READ_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'show', 'ls-files', 'rev-parse', 'blame']);
+
+/** Per-command arguments that write, run another program, or delete. */
+const WRITING_ARGS: Record<string, RegExp> = {
+  find: /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/,
+  sort: /^(-o|--output(=.*)?)$/,
+  rg: /^--pre(=.*)?$/,
+  tree: /^-o$/,
+  file: /^-C$/,
+  date: /^(-s|--set(=.*)?)$/,
+  git: /^(--output(=.*)?|--ext-diff|--textconv|-c|--exec-path(=.*)?|--git-dir(=.*)?|--work-tree(=.*)?)$/,
+};
+
+/**
+ * #284: true only when every part of `command` is certainly a read.
+ *
+ * Fails closed: any redirect, command substitution, variable, background or
+ * chaining operator other than a plain pipe, any unknown command, and any
+ * argument that makes a known command write or run something else, all make
+ * it not a read. A plain pipe is allowed when every stage is a read, so
+ * `ls ~/projects | grep zora` works.
+ *
+ * This only decides whether a command may skip the channel's tool allowlist.
+ * PolicyEngine still validates it afterwards (allowed commands, denied paths),
+ * and the PreToolUse hooks (SensitiveFileGuard, ShellSafety) still run.
+ */
+export function isChannelReadCommand(command: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  if (/[;&`$<>\n\r(){}]/.test(trimmed) || trimmed.includes('||')) return false;
+  for (const stage of trimmed.split('|')) {
+    const tokens = shellTokenize(stage.trim());
+    if (tokens.length === 0) return false;
+    const base = tokens[0]!;
+    // A path-qualified binary (/tmp/ls) is not the ls we vetted.
+    if (base.includes('/')) return false;
+    const writing = WRITING_ARGS[base];
+    if (base === 'git') {
+      const sub = tokens[1] ?? '';
+      if (!GIT_READ_SUBCOMMANDS.has(sub)) return false;
+    } else if (!CHANNEL_READ_COMMANDS.has(base)) {
+      return false;
+    }
+    if (writing && tokens.slice(1).some((t) => writing.test(t))) return false;
+  }
+  return true;
+}

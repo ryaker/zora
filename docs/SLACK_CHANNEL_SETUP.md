@@ -41,6 +41,12 @@ to the goal the quarantine step extracts, so a short chat message gets a real
 reply (#277). Set `share_original_text = false` in a capability set to send
 only the extracted goal.
 
+Trusted senders can also ask Zora to look around (`ls ~/projects`, `cat`,
+`grep`, `git status`) without `bash` in their tools: read-only commands run
+freely, and anything that writes still needs `bash` (#284). PolicyEngine's
+allowed commands and denied paths still apply. Set `read_commands = false` in a
+capability set to turn this off.
+
 ## Behaviour
 
 - DMs are answered; channel messages are answered only when Zora is @mentioned (reply goes in the thread).

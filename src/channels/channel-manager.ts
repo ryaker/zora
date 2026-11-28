@@ -230,7 +230,11 @@ export class ChannelManager {
 
       const response = await this._orchestrator.submitTask({
         prompt: shareOriginal ? buildChannelPrompt(intent.goal, adapter.name, msg.content) : intent.goal,
-        channelContext: { capability },
+        // #284: a team mailbox is another agent, not the person Zora works
+        // for, so it gets read commands only if its set says so explicitly.
+        channelContext: { capability: isTeamAdapter(adapter.name) && capability.readCommands === undefined
+          ? { ...capability, readCommands: false }
+          : capability },
         onEvent: (_event) => {
           // Progress updates could be sent here if desired
         },
@@ -288,8 +292,12 @@ export const SHARE_ORIGINAL_TEXT_ROLES: readonly string[] = ['trusted_admin', 't
 /** Longest message forwarded verbatim; longer ones are cut, with a marker. */
 export const MAX_SHARED_TEXT = 4000;
 
+function isTeamAdapter(name: string): boolean {
+  return name === 'team' || name.startsWith('team:');
+}
+
 export function sharesOriginalText(adapterName: string, capability: CapabilitySet): boolean {
-  if (adapterName === 'team' || adapterName.startsWith('team:')) return false;
+  if (isTeamAdapter(adapterName)) return false;
   if (typeof capability.shareOriginalText === 'boolean') return capability.shareOriginalText;
   return SHARE_ORIGINAL_TEXT_ROLES.includes(capability.role);
 }
@@ -309,4 +317,15 @@ export function buildChannelPrompt(goal: string, adapterName: string, content: s
     quoted,
     '</channel_message>',
   ].join('\n');
+}
+
+/**
+ * #284 — may this sender run read-only shell commands (see
+ * `isChannelReadCommand`) without `bash` in their capability set? Reading is
+ * free for the people Zora works for; writing still follows the set.
+ * `read_commands = false` turns it off, `true` turns it on for another role.
+ */
+export function channelReadCommandsAllowed(capability: CapabilitySet): boolean {
+  if (typeof capability.readCommands === 'boolean') return capability.readCommands;
+  return SHARE_ORIGINAL_TEXT_ROLES.includes(capability.role);
 }
