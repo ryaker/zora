@@ -58,6 +58,8 @@
  * would quietly widen a gate.
  */
 
+import { qualifyZoraToolName } from '../tools/zora-mcp-server.js';
+
 /**
  * Reduce a tool name to its comparable form: MCP prefix stripped, lowercased.
  *
@@ -172,6 +174,25 @@ export const DESTRUCTIVE_TOOL_NAMES = [
   'rm',
   'mv',
 ] as const;
+
+/**
+ * #277: tools that only read, for strict goal-drift mode. A drifting read is
+ * logged, not denied: it changes nothing, and sending what it found is gated
+ * separately. Pinned to the built-in name or Zora's own MCP server — the same
+ * base name served by any other MCP server is not trusted to be read-only.
+ */
+export const DRIFT_SAFE_READ_TOOLS = [
+  ...READ_TOOL_ALIASES,
+  'memory_search',
+  'recall_context',
+  'graph_recall',
+] as const;
+
+export function isDriftSafeRead(tool: string): boolean {
+  if (!toolFilterMatches(DRIFT_SAFE_READ_TOOLS, tool)) return false;
+  if (!tool.includes('__')) return true;
+  return toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
+}
 
 /**
  * Tools a `does = "notify"` routine may call (#202): read the filesystem, read

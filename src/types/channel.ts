@@ -37,6 +37,12 @@ export interface CapabilitySet {
   allowedTools: string[];    // Tool names from Zora's tool registry
   destructiveOpsAllowed: boolean;
   actionBudget: number;      // Max actions per task
+  /**
+   * #277: forward the sender's own words to Zora as quoted data next to the
+   * quarantine goal. Unset = on for trusted_admin / trusted_user, off for any
+   * other role; never for a team mailbox (see channel-manager.ts).
+   */
+  shareOriginalText?: boolean;
   paramConstraints?: {
     // Optional per-tool constraints (Tenuo-inspired)
     bash?: { commandAllowlist?: string[]; commandBlocklist?: string[] };

@@ -121,7 +121,8 @@ channels = ["all"]
 role = "trusted_admin"
 
 [capability_sets.trusted_admin]
-tools = ["read_file", "write_file", "bash", "web_search", "web_fetch"]
+tools = ["read_file", "write_file", "bash", "web_search", "web_fetch",
+         "memory_search", "recall_context", "graph_recall"]
 destructive_ops = true
 action_budget = 100
 ```

@@ -39,7 +39,7 @@ import {
   writePolicyFile,
 } from './policy-serializer.js';
 import { createLogger } from '../utils/logger.js';
-import { normalizeToolName, toolFilterMatches } from './tool-names.js';
+import { normalizeToolName, toolFilterMatches, isDriftSafeRead } from './tool-names.js';
 
 const log = createLogger('policy-engine');
 
@@ -750,7 +750,13 @@ export class PolicyEngine {
           } else {
             // No flagCallback — apply drift blocking mode
             if (this._driftBlockingMode === 'strict') {
-              const destructive = ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
+              // #277: a read-only tool (Read/Glob/Grep, memory_search,
+              // recall_context, graph_recall) classifies as 'unknown', and strict
+              // mode treated unknown as destructive. A vague chat goal then made
+              // every memory lookup a hard deny. A read changes nothing; sending
+              // what it found is gated on its own.
+              const readOnly = driftAction === 'unknown' && isDriftSafeRead(toolName);
+              const destructive = !readOnly && ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
               if (destructive) {
                 log.warn({ sessionId: this._sessionId, driftAction, reason: driftResult.reason }, 'Goal drift blocked (strict mode)');
                 return { behavior: 'deny' as const, message: `Goal drift blocked (strict mode): ${driftResult.reason}` };

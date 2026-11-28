@@ -57,6 +57,8 @@ export interface CapabilitySetConfig {
   tools: string[];
   destructive_ops: boolean;
   action_budget: number;
+  /** #277: see CapabilitySet.shareOriginalText. */
+  share_original_text?: boolean;
   param_constraints?: {
     bash?: { command_allowlist?: string[]; command_blocklist?: string[] };
     write_file?: { path_allowlist?: string[] };
@@ -170,6 +172,7 @@ export class ChannelIdentityRegistry {
       allowedTools: cfg.tools ?? [],
       destructiveOpsAllowed: cfg.destructive_ops ?? false,
       actionBudget: cfg.action_budget ?? 0,
+      ...(typeof cfg.share_original_text === 'boolean' ? { shareOriginalText: cfg.share_original_text } : {}),
       paramConstraints: cfg.param_constraints ? {
         bash: cfg.param_constraints.bash ? {
           commandAllowlist: cfg.param_constraints.bash.command_allowlist,
