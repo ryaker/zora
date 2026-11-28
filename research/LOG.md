@@ -140,3 +140,21 @@
 - Proposal (one S-size design issue, no code): **typed actions as a thin declarative layer over the existing policy chain** — an action definition names inputs, validation, reversibility class and systems touched, and compiles to existing `policy.toml` / `canUseTool` checks. It may only narrow permissions; any loosening goes to Richard in plain words. Open questions: where definitions live, who reviews them for staleness, and how reversibility (IrreversibilityScorer) maps to autonomy per action.
 - Critique (reviewer): pending.
 - Decision issue: none; filing one `agent:todo` design issue after merge.
+
+## 2026-11-28 — DeepSeek Harness (developer preview) (issue #193)
+- Source: [README](https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/HEAD/README.md), [docs/architecture.md](https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/HEAD/docs/architecture.md), [SAFETY.md](https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/HEAD/SAFETY.md), [Better Stack guide](https://betterstack.com/community/guides/ai/deepseek-harness-plugin.md), read Nov 28, 2026. Nimble MCP unavailable (401); 0 Nimble requests. Only these pages were read, not the source, so claims about internals are limited to what the docs say.
+- What it is: MIT, TypeScript, model-agnostic agent framework on the Cordis plugin kernel ("everything is a plugin": model adapter, tools, sessions, sandbox, even the agent loop). Web UI via `npx @deepseek-ai/dsh web`. Developer preview, breaking changes expected, no external PRs. Its own SAFETY.md says it has had no security audit, runs model-generated code and third-party plugins, and should not be the only control for untrusted workloads.
+- What it does that Zora does not (per the docs):
+  1. **Append-only trajectory as the source of truth.** Every model-visible input is logged ("model-visible means logged"); failed/retried/cancelled attempts are recorded but kept out of history; sessions can be resumed, forked from a parent prefix, and replayed from the same event stream. Zora's `SessionManager` (src/orchestrator/session-manager.ts) already keeps an append-only per-job JSONL event history (`appendEvent`, `getHistory`); I found no fork or replay in that file.
+  2. **Sandbox as a swappable slot.** Consumers wrap argv before spawning, so Bash, PTY and LSP share one execution world. I did not verify whether Zora has any OS-level confinement beyond `shell-validator.ts`; `grep sandbox src` is the check to run before designing.
+  3. **Lifecycle events for policy** (`tools/pre-execute`, `tools/post-execute`, `agent/pre-step`, `agent/turn-stopping`). Zora's PreToolUse/PostToolUse chain already covers the tool half; a step-level "may this turn stop/continue" hook is the part Zora lacks.
+  4. **Per-task provider/model override** in config. Zora's Router already selects providers; no new work found.
+- Does not apply: the plugin ecosystem (`dsh-plugin` GitHub topic, runtime plugin install, "Creator mode" that lets the agent author and install plugins). That is the supply-chain and self-modification surface Zora's locked-by-default model and skills scanner exist to avoid. Do not adopt.
+- Relevance: **watch**, adopt one pattern, evaluate one more.
+- Ranked shortlist:
+  1. Session replay/fork from the existing job event log, read-only first (`zora-agent session replay <jobId>` that re-renders events; no re-execution). Size S for replay, M for fork. Value: debugging and audit review without new storage. Risk: events may contain secrets; replay must go through the same redaction as the audit log.
+  2. Record failed/retried provider attempts as logged-but-not-history events, so every model request can be reconstructed. Size S. Risk: log growth; cap per job.
+  3. Research spike: is there OS-level confinement for shell tools? Size S, output is a doc. Only a loosening would need Richard; this adds restrictions.
+- Proposal: file items 1 to 3 as `agent:todo` with WSJF lines. None change authorization semantics.
+- Critique (reviewer): pending.
+- Decision issue: #193 (this entry); follow-ups filed after merge.
