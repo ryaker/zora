@@ -95,6 +95,19 @@ export interface ChannelPolicyConfig {
   capability_sets?: Record<string, CapabilitySetConfig>;
 }
 
+/**
+ * #283 / #230: memory retrieval never needs a permission or a gate. Every
+ * capability set that grants anything gets the read-only memory tools. An empty
+ * set stays empty: that is how a denied role is expressed (channel-manager
+ * rejects intake on allowedTools.length === 0).
+ */
+export const MEMORY_READ_TOOLS = ['memory_search', 'recall_context', 'graph_recall'] as const;
+
+export function withMemoryReads(tools: string[]): string[] {
+  if (tools.length === 0) return tools;
+  return [...tools, ...MEMORY_READ_TOOLS.filter(t => !tools.includes(t))];
+}
+
 export class ChannelIdentityRegistry {
   private config: ChannelPolicyConfig = {};
   private configPath: string;
@@ -171,7 +184,7 @@ export class ChannelIdentityRegistry {
       senderPhone,
       channelId,
       role,
-      allowedTools: cfg.tools ?? [],
+      allowedTools: withMemoryReads(cfg.tools ?? []),
       destructiveOpsAllowed: cfg.destructive_ops ?? false,
       actionBudget: cfg.action_budget ?? 0,
       ...(typeof cfg.share_original_text === 'boolean' ? { shareOriginalText: cfg.share_original_text } : {}),
