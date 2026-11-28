@@ -68,13 +68,19 @@ role = "read_only"
 # tools: list of Zora tool names the role can use.
 # destructive_ops: if false, write/delete operations are dry-run previews.
 # action_budget: max tool calls per task.
+# share_original_text: forward the sender's own words to Zora, quoted, next to
+#   the quarantine goal, so short chat messages ("hi, are you there?") are not
+#   reduced to an empty goal (#277). Default: on for trusted_admin and
+#   trusted_user, off for every other role, never for team mailboxes.
+# memory_search, recall_context and graph_recall only read memory; list all
+#   three so Zora can remember what you told it.
 
 [capability_sets.trusted_admin]
 tools = [
   "read_file", "write_file", "edit_file",
   "bash", "glob", "grep",
   "web_search", "web_fetch",
-  "memory_search", "memory_save",
+  "memory_search", "recall_context", "graph_recall", "memory_save",
   "task"
 ]
 destructive_ops = true
@@ -84,7 +90,7 @@ action_budget = 100
 tools = [
   "read_file", "write_file",
   "web_search", "web_fetch",
-  "memory_search"
+  "memory_search", "recall_context", "graph_recall"
 ]
 destructive_ops = false
 action_budget = 30
@@ -92,7 +98,7 @@ action_budget = 30
 [capability_sets.read_only]
 tools = [
   "read_file", "web_search", "web_fetch",
-  "memory_search"
+  "memory_search", "recall_context", "graph_recall"
 ]
 destructive_ops = false
 action_budget = 10

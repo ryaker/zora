@@ -25,6 +25,22 @@ channels = ["all"]
 role = "trusted_user"
 ```
 
+The role needs a capability set in the same file. To let Zora remember what
+you told it, include the three memory read tools:
+
+```toml
+[capability_sets.trusted_user]
+tools = ["read_file", "web_search", "web_fetch",
+         "memory_search", "recall_context", "graph_recall"]
+destructive_ops = false
+action_budget = 30
+```
+
+For `trusted_admin` and `trusted_user`, Zora sees your own words, quoted, next
+to the goal the quarantine step extracts, so a short chat message gets a real
+reply (#277). Set `share_original_text = false` in a capability set to send
+only the extracted goal.
+
 ## Behaviour
 
 - DMs are answered; channel messages are answered only when Zora is @mentioned (reply goes in the thread).
