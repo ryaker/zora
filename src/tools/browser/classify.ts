@@ -252,6 +252,19 @@ function hostOf(url: string | undefined): string {
   try { return new URL(url).host || url; } catch { return 'the current page'; }
 }
 
+/** Browser actions that never ask: navigation, form input, ordinary clicks. */
+const NON_ASKING: readonly BrowserActionKey[] = ['browse', 'browser_input', 'browser_click'];
+
+/**
+ * #298: for strict goal-drift mode. A browser call that the scorer lets run
+ * unasked is navigation, not an action as Rich, so drift does not deny it.
+ * Anything that asks still asks. Read-only: records no authorisation.
+ */
+export function isDriftSafeBrowserCall(tool: string, args: Record<string, unknown> | undefined): boolean {
+  const c = classifyBrowserCall(tool, args, { record: false });
+  return c !== undefined && NON_ASKING.includes(c.action);
+}
+
 // ── Hook seam ────────────────────────────────────────────────────────────────
 
 /**
@@ -299,6 +312,7 @@ function refArg(args: Record<string, unknown> | undefined): number | undefined {
 export function classifyBrowserCall(
   tool: string,
   args: Record<string, unknown> | undefined,
+  opts: { record?: boolean } = {},
 ): BrowserClassification | undefined {
   const name = zoraBrowserToolName(tool);
   if (!name) return undefined;
@@ -334,7 +348,7 @@ export function classifyBrowserCall(
   // keys) anything beyond reading is a credential change, which Zora hands
   // back to Richard. Matched on the URL, never on page text.
   if (action !== 'browse' && isSecuritySettingsUrl(pageUrl)) action = 'credential_change';
-  resolver?.noteAuthorized(name, ref, action);
+  if (opts.record !== false) resolver?.noteAuthorized(name, ref, action);
   const label = cleanLabel(meta.label) || `${meta.tag} #${meta.ref}`;
   return { action, detail: `${verb} "${label}" on ${hostOf(pageUrl)}` };
 }

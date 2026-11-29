@@ -956,6 +956,8 @@ export class Orchestrator {
     // SEC-27: give the hook the queue its `approval_required:{score}` reason has
     // always named. Without this the flag threshold was a second auto-deny
     // threshold — the escalation existed only as a string.
+    // #298: strict drift mode must not deny what this hook just asked Richard about.
+    this._policyEngine.setApprovalGatedCheck((tool, input) => irreversibilityScorer.asksHuman(tool, input));
     if (this._approvalQueue) {
       irreversibilityScorer.setApprovalQueue(this._approvalQueue);
     }

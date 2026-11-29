@@ -58,7 +58,7 @@
  * would quietly widen a gate.
  */
 
-import { qualifyZoraToolName } from '../tools/zora-mcp-server.js';
+import { qualifyZoraToolName, ZORA_MCP_SERVER_NAME } from '../tools/zora-mcp-server.js';
 
 /**
  * Reduce a tool name to its comparable form: MCP prefix stripped, lowercased.
@@ -202,12 +202,42 @@ export const DRIFT_SAFE_READ_TOOLS = [
   'memory_search',
   'recall_context',
   'graph_recall',
+  // #298: Zora's browser, reading only. Rich's first live test ("open Hacker
+  // News") was denied as drift because a URL shares few words with the goal.
+  // Opening a page changes nothing; clicks are judged per element (below).
+  'browser_open',
+  'browser_read',
+  'browser_scroll',
+  'browser_back',
+  'browser_screenshot',
+  'browser_close',
 ] as const;
 
 export function isDriftSafeRead(tool: string): boolean {
-  if (!toolFilterMatches(DRIFT_SAFE_READ_TOOLS, tool)) return false;
-  if (!tool.includes('__')) return true;
-  return toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
+  if (toolFilterMatches(DRIFT_SAFE_READ_TOOLS, tool)) {
+    if (!tool.includes('__')) return true;
+    return toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
+  }
+  return isConnectorRead(tool);
+}
+
+/** Leading verbs of a connector tool that only reads (`search_gmail_messages`, `get_events`, `list_files`). */
+const CONNECTOR_READ_VERBS = new Set(['get', 'list', 'read', 'search', 'fetch', 'view', 'find', 'query', 'describe', 'show']);
+
+/**
+ * #298: a read on a configured connector (`[mcp.servers]`, set up by the
+ * owner), judged by its leading verb — the same rule the IrreversibilityScorer
+ * uses to decide a connector tool never sends or deletes. Without it, "what's
+ * on my calendar" on a vague channel goal was a strict-mode deny. Zora's own
+ * server is excluded: its read tools are listed by name above, so an unlisted
+ * `zora-tools` tool stays unknown.
+ */
+export function isConnectorRead(tool: string): boolean {
+  const parts = tool.trim().split('__');
+  if (parts.length < 3 || parts[0]!.toLowerCase() !== 'mcp') return false;
+  if (parts[1]!.toLowerCase() === ZORA_MCP_SERVER_NAME.toLowerCase()) return false;
+  const first = normalizeToolName(tool).split(/[_\-.]+/).filter(Boolean)[0];
+  return first !== undefined && CONNECTOR_READ_VERBS.has(first);
 }
 
 /**

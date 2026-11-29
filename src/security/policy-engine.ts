@@ -41,6 +41,7 @@ import {
 } from './policy-serializer.js';
 import { createLogger } from '../utils/logger.js';
 import { normalizeToolName, toolFilterMatches, isDriftSafeRead } from './tool-names.js';
+import { isDriftSafeBrowserCall } from '../tools/browser/classify.js';
 
 const log = createLogger('policy-engine');
 
@@ -83,6 +84,7 @@ export class PolicyEngine {
   private _policy: ZoraPolicy;
   private readonly _homeDir: string;
   private _flagCallback?: FlagCallback;
+  private _approvalGated?: (tool: string, input: Record<string, unknown>) => boolean;
   private _policyFilePath?: string;
 
   // ─── Budget Tracking (LLM06/LLM10) ──────────────────────────────
@@ -151,6 +153,14 @@ export class PolicyEngine {
   /**
    * Sets an optional IntentCapsuleManager for goal drift detection.
    */
+  /**
+   * #298: tells strict drift mode which calls a human approves before they
+   * run (IrreversibilityScorerHook.asksHuman). Unset = none.
+   */
+  setApprovalGatedCheck(check: (tool: string, input: Record<string, unknown>) => boolean): void {
+    this._approvalGated = check;
+  }
+
   setIntentCapsuleManager(manager: IntentCapsuleManager): void {
     this._intentCapsuleManager = manager;
   }
@@ -797,7 +807,13 @@ export class PolicyEngine {
               // mode treated unknown as destructive. A vague chat goal then made
               // every memory lookup a hard deny. A read changes nothing; sending
               // what it found is gated on its own.
-              const readOnly = driftAction === 'unknown' && isDriftSafeRead(toolName);
+              // #298: the same for Zora's browser (reading, and clicks that run
+              // unasked) and connector reads. Clicks that ask still ask.
+              // A connector send or delete that asked Richard (the scorer runs
+              // first, in PreToolUse) has his yes; drift must not undo it.
+              const readOnly = driftAction === 'unknown'
+                && (isDriftSafeRead(toolName) || isDriftSafeBrowserCall(toolName, input)
+                  || this._approvalGated?.(toolName, input) === true);
               const destructive = !readOnly && ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
               if (destructive) {
                 log.warn({ sessionId: this._sessionId, driftAction, reason: driftResult.reason }, 'Goal drift blocked (strict mode)');

@@ -315,29 +315,46 @@ export class IrreversibilityScorerHook implements ToolHook {
     return { allow: false, reason: `${reason} — denied at approval gate` };
   }
 
-  async run(ctx: ToolCallContext): Promise<ToolHookResult> {
-    let actionKey = toolToAction(ctx.tool, this._config.selfIdentityServers);
-    // #279: one connector tool can do several things. workspace-mcp's
-    // `manage_event` creates, updates *and deletes* calendar events, chosen by
-    // an argument, so its name alone classifies as nothing and a delete would
-    // run unasked. When the name did not classify, read the operation argument.
-    if (actionKey === normalizeToolName(ctx.tool)) {
-      actionKey = actionFromOperationArgument(ctx.tool, ctx.arguments, this._config.selfIdentityServers) ?? actionKey;
+  /**
+   * #298: will this call go to a human before it runs? True when it scores at
+   * or above the flag threshold (and below auto-deny) and the approval queue is
+   * on. Strict goal-drift mode uses it: a send or delete that Richard approves
+   * on Slack must not then be killed by a keyword-overlap heuristic in
+   * canUseTool, which runs after this hook. Pure: records nothing.
+   */
+  asksHuman(tool: string, args: Record<string, unknown> | undefined): boolean {
+    if (!this._approvalQueue?.isEnabled()) return false;
+    const { actionKey } = this._classify(tool, args, false);
+    const humanOnly = this._config.humanOnly ?? DEFAULT_HUMAN_ONLY_KINDS;
+    if (humanOnly.includes(actionKey)) return false;
+    const score = this._config.scores[actionKey] ?? 50;
+    return score >= this._config.thresholds.flag && score < this._config.thresholds.auto_deny;
+  }
+
+  private _classify(tool: string, args: Record<string, unknown> | undefined, record: boolean): { actionKey: string; detail?: string } {
+    let actionKey = toolToAction(tool, this._config.selfIdentityServers);
+    if (actionKey === normalizeToolName(tool)) {
+      actionKey = actionFromOperationArgument(tool, args, this._config.selfIdentityServers) ?? actionKey;
     }
-    // #298: a browser tool's name says nothing about its effect (a click is a
-    // link as often as "Place order"), so Zora's browser tools are classified
-    // by the element they target. The detail tells Richard what he is asked.
     let detail: string | undefined;
-    const browser = classifyBrowserCall(ctx.tool, ctx.arguments);
+    const browser = classifyBrowserCall(tool, args, { record });
     if (browser) {
       actionKey = browser.action;
       detail = browser.detail;
     }
-    // #200: `passwd` and friends change a credential from the shell.
-    if (actionKey === 'shell_exec' && typeof ctx.arguments?.['command'] === 'string'
-      && SHELL_CREDENTIAL_CHANGE.test(ctx.arguments['command'])) {
+    if (actionKey === 'shell_exec' && typeof args?.['command'] === 'string'
+      && SHELL_CREDENTIAL_CHANGE.test(args['command'])) {
       actionKey = 'credential_change';
     }
+    return detail !== undefined ? { actionKey, detail } : { actionKey };
+  }
+
+  async run(ctx: ToolCallContext): Promise<ToolHookResult> {
+    // #279: a multi-purpose connector tool (`manage_event`) is classified by
+    // its operation argument; #298: Zora's browser tools by the element they
+    // target (the detail tells Richard what he is asked); #200: `passwd` and
+    // friends change a credential from the shell. See _classify.
+    const { actionKey, detail } = this._classify(ctx.tool, ctx.arguments, true);
 
     // #200: human-only kinds are refused before scoring, so no score, no
     // blanket window and no approval can let them through. The reason tells
