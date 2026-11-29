@@ -74,7 +74,8 @@ async function readOwner(file: string): Promise<LockOwner | null> {
  * owner is a dead process on this host (never by age, so a slow holder keeps
  * it). Ordinary waiters only ever create; removal happens only under a
  * second create-only reclaim lock, after re-reading that the lock still
- * belongs to the same dead owner. A lock
+ * belongs to the same dead owner. The reclaim lock is never itself reclaimed
+ * (see below). A lock
  * from another host, or one this process cannot read, is never reclaimed: the
  * wait times out and names the file to remove.
  */
@@ -106,12 +107,15 @@ export async function acquireFileLock(lockFile: string, timeoutMs = 15_000): Pro
           }
           continue;
         }
-        // A reclaimer that died mid-reclaim (a window of a few syscalls).
-        const g = await readOwner(guard);
-        if (g && g.host === me.host && !processAlive(g.pid)) await fs.rm(guard, { force: true });
+        // The guard itself is never reclaimed automatically: recovering it
+        // would need the same race-free recovery it exists to provide. Its
+        // holder dying inside a few syscalls is rare enough to leave to a
+        // person, and the timeout below names the file.
       }
       if (Date.now() > deadline) {
-        throw new Error(`Timed out waiting for ${lockFile}` + (owner ? ` (held by pid ${owner.pid} on ${owner.host})` : '') + '; remove it if no Zora process holds it');
+        const guard = `${lockFile}.reclaim`;
+        const stuck = await fs.access(guard).then(() => ` and ${guard} (left by a crashed reclaim)`, () => '');
+        throw new Error(`Timed out waiting for ${lockFile}` + (owner ? ` (held by pid ${owner.pid} on ${owner.host})` : '') + `${stuck}; remove them if no Zora process is running`);
       }
       await new Promise((r) => setTimeout(r, 50));
     }

@@ -184,6 +184,17 @@ describe('cross-process lock recovery (#297 review)', () => {
     await expect(fs.access(file)).rejects.toThrow();
   });
 
+  it('never removes a reclaim guard left by a crashed reclaimer, and names it', async () => {
+    const { acquireFileLock } = await import('../../../src/skills/skill-acquirer.js');
+    const file = path.join(tmp, 'z.lck');
+    const dead = { pid: await deadPid(), host: os.hostname() };
+    await fs.writeFile(file, JSON.stringify({ ...dead, token: 'dead-holder' }));
+    await fs.writeFile(`${file}.reclaim`, JSON.stringify({ ...dead, token: 'dead-reclaimer' }));
+    await expect(acquireFileLock(file, 300)).rejects.toThrow(/z\.lck\.reclaim \(left by a crashed reclaim\)/);
+    expect(JSON.parse(await fs.readFile(`${file}.reclaim`, 'utf-8')).token).toBe('dead-reclaimer');
+    expect(JSON.parse(await fs.readFile(file, 'utf-8')).token).toBe('dead-holder');
+  });
+
   it('does not serialise vetting: different skill names install concurrently', async () => {
     const two = { ...GOOD, 'other/SKILL.md': '---\nname: other\ndescription: x\n---\nOther.\n' };
     const [a, b] = await Promise.all([
