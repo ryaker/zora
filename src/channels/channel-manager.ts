@@ -17,6 +17,7 @@ import { QuarantineProcessor } from './quarantine-processor.js';
 import { ChannelAuditLog } from './channel-audit-log.js';
 import type { ChannelApprovalBridge } from './channel-approval-bridge.js';
 import { createLogger } from '../utils/logger.js';
+import { LeakDetector } from '../security/leak-detector.js';
 import type { CapabilitySet } from '../types/channel.js';
 import {
   ConversationHistory,
@@ -144,6 +145,8 @@ export class ChannelManager {
     // Track whether the sender passed intake authorization.
     // INVARIANT-3: Unknown/denied senders receive NO response — even error replies.
     let intakeAuthorized = false;
+    // #315: a trusted sender is told why a task failed, not only that it did.
+    let explainErrors = false;
 
     try {
       // 1. Policy Gate: Check if sender is allowed to trigger intake
@@ -203,6 +206,7 @@ export class ChannelManager {
       // Sharing is decided once here, before quarantine, so a sender who may
       // not share text never has history read or written.
       const shareOriginal = sharesOriginalText(adapter.name, capability);
+      explainErrors = shareOriginal;
       const historyKey = ConversationHistory.key(adapter.name, channelId, sender);
       const earlier = shareOriginal ? this._history.recent(historyKey) : [];
 
@@ -280,7 +284,9 @@ export class ChannelManager {
       // INVARIANT-3: Unknown/denied senders receive NO response.
       if (intakeAuthorized) {
         try {
-          await adapter.send(msg.from, channelId, '❌ Sorry, I encountered an internal error. Check daemon logs.');
+          await adapter.send(msg.from, channelId, explainErrors
+            ? `❌ Sorry, that failed: ${describeError(err)}. The daemon log has the details under "Error in channel message pipeline".`
+            : '❌ Sorry, I encountered an internal error. Check daemon logs.');
         } catch (sendErr) {
           log.error({ sendErr, sender, channelId }, 'Failed to send error reply to authorized sender');
         }
@@ -353,4 +359,32 @@ export function buildChannelPrompt(goal: string, adapterName: string, content: s
 export function channelReadCommandsAllowed(capability: CapabilitySet): boolean {
   if (typeof capability.readCommands === 'boolean') return capability.readCommands;
   return SHARE_ORIGINAL_TEXT_ROLES.includes(capability.role);
+}
+
+/**
+ * #315: one line saying why a channel task failed, for a trusted sender.
+ * "Internal error, check daemon logs" told Richard nothing from his phone.
+ * First line of the message only, capped, so a stack trace never goes out.
+ */
+export function describeError(err: unknown): string {
+  const raw = err instanceof Error ? `${err.name === 'Error' ? '' : `${err.name}: `}${err.message}` : String(err);
+  const first = raw.split('\n')[0]!.trim() || 'unknown error';
+  // #315 review: the reply can land in a shared channel, and provider errors
+  // echo keys ("Invalid API key sk-…"), URL tokens and auth headers. Redact
+  // before capping so a key cut by the cap can't leak its first half.
+  const line = redactErrorLine(first);
+  return line.length > 200 ? `${line.slice(0, 200)}…` : line;
+}
+
+const errorLeakDetector = new LeakDetector();
+
+function redactErrorLine(line: string): string {
+  // LeakDetector has no pattern for these shapes, and its sk- rule stops at
+  // the first hyphen, so Anthropic keys (sk-ant-api03-…) slip past it. Run
+  // these first so its base64 rule doesn't leave a key's prefix behind.
+  const pre = line
+    .replace(/\bsk-[A-Za-z0-9]+-[A-Za-z0-9_-]{16,}/g, '[REDACTED:api_key]')
+    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]')
+    .replace(/([?&](?:token|key|api_key|apikey|access_token|secret|sig|signature|password)=)[^&\s#]+/gi, '$1[REDACTED]');
+  return errorLeakDetector.redact(pre);
 }

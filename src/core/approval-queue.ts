@@ -29,12 +29,23 @@ export interface ApprovalRule {
 
 export interface ApprovalConfig {
   enabled: boolean;
-  timeoutMs: number;          // default 300_000 (5 min)
+  timeoutMs: number;          // default 1_800_000 (30 min) — #315
   retryAsApproval: boolean;   // reserved for future implementation
   retryWindowMs: number;      // reserved for future implementation
   /** Score ceiling for blanket-allow scopes (allow-30m / allow-session). Defaults to policy flag threshold. */
   flagThreshold?: number;
 }
+
+/** #315: what is remembered about a request that was denied without an answer. */
+export interface ExpiredApproval {
+  tool: string;
+  detail?: string;
+  endedAt: number;
+  reason: 'timed out' | 'unanswerable';
+}
+
+const EXPIRED_KEEP = 50;
+const EXPIRED_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface PendingApproval {
   id: string;          // ZORA-XXXX token
@@ -75,6 +86,12 @@ export type ApprovalSendFn = (message: string) => Promise<void | number>;
 
 export class ApprovalQueue {
   private readonly _pending = new Map<string, PendingApproval>();
+  /**
+   * #315: requests that ended without an answer, kept so a late reply gets a
+   * plain "that expired at 7:19 PM, ask me again" instead of falling through.
+   * Bounded: the newest EXPIRED_KEEP entries, each for EXPIRED_TTL_MS.
+   */
+  private readonly _expired = new Map<string, ExpiredApproval>();
   private _sendFn: ApprovalSendFn | undefined;
   private _blanketAllowUntil = 0;         // epoch ms; 0 = no blanket; Number.MAX_SAFE_INTEGER = session
   private _blanketMaxScore = 0;           // max score covered by blanket
@@ -176,9 +193,11 @@ export class ApprovalQueue {
       const id = this._generateToken();
       // Timer stored on entry so handleReply can cancel it — prevents double-resolution
       const timer = setTimeout(() => {
-        if (this._pending.has(id)) {
+        const timedOut = this._pending.get(id);
+        if (timedOut) {
           log.warn({ id, tool: opts.tool }, 'Approval request timed out — auto-denying');
           this._pending.delete(id);
+          this._rememberExpired(timedOut, 'timed out');
           resolve(false);
         }
       }, this._config.timeoutMs);
@@ -214,8 +233,46 @@ export class ApprovalQueue {
     if (this._pending.get(entry.id) !== entry) return;
     clearTimeout(entry.timer);
     this._pending.delete(entry.id);
+    this._rememberExpired(entry, 'unanswerable');
     log.warn({ id: entry.id, tool: entry.tool, reason }, 'Approval request unanswerable — denying');
     entry.resolve(false);
+  }
+
+  private _rememberExpired(entry: PendingApproval, reason: ExpiredApproval['reason']): void {
+    this._expired.set(entry.id, {
+      tool: entry.tool,
+      ...(entry.detail ? { detail: entry.detail } : {}),
+      endedAt: Date.now(),
+      reason,
+    });
+    while (this._expired.size > EXPIRED_KEEP) {
+      const oldest = this._expired.keys().next().value;
+      if (oldest === undefined) break;
+      this._expired.delete(oldest);
+    }
+  }
+
+  /**
+   * #315: if `token` named a request that ended unanswered in the last day,
+   * say what it was and when it ended; otherwise undefined.
+   */
+  describeExpired(token: string): ExpiredApproval | undefined {
+    const e = this._expired.get(token.toUpperCase());
+    if (!e) return undefined;
+    if (Date.now() - e.endedAt > EXPIRED_TTL_MS) {
+      this._expired.delete(token.toUpperCase());
+      return undefined;
+    }
+    return e;
+  }
+
+  /**
+   * #315: does this message *try* to answer an approval, even if it does not
+   * parse? Such a message is the approval machinery's to answer: it must never
+   * reach the model, which would read it as a stranger asking for permissions.
+   */
+  looksLikeApprovalReply(text: string): boolean {
+    return /^\/?approve\s+ZORA-[A-Z0-9]{4}\b/i.test(text.trim());
   }
 
   /**
@@ -295,9 +352,14 @@ export class ApprovalQueue {
    * `/approve` reply to Zora's Slack DM never arrived. The match is anchored
    * at both ends: without the end anchor `allow-30m` matched as plain `allow`,
    * because the alternation tried `allow` first.
+   *
+   * #315: the prompt prints each choice as `approve ZORA-X allow — approve
+   * once`, and Richard replied by copying the whole line. The decision must
+   * still end at a word boundary, but it may be followed by a dash (em, en or
+   * hyphen) and the description. Anything else after it still does not parse.
    */
   parseApprovalCommand(text: string): { token: string; decision: ApprovalDecision } | null {
-    const match = /^\/?approve\s+(ZORA-[A-Z0-9]{4})\s+(allow-rule|allow-30m|allow-session|allow|deny)\s*$/i.exec(text.trim());
+    const match = /^\/?approve\s+(ZORA-[A-Z0-9]{4})\s+(allow-rule|allow-30m|allow-session|allow|deny)(?:\s+[—–-]+\s.*)?\s*$/is.exec(text.trim());
     if (!match) return null;
     return {
       token: match[1]!.toUpperCase(),
@@ -323,7 +385,9 @@ export class ApprovalQueue {
       `  approve ${entry.id} allow-30m — approve this tool in this job (30 min)\n` +
       `  approve ${entry.id} allow-session — approve this tool in this job for the session\n` +
       `  approve ${entry.id} deny — block this action\n\n` +
-      `Auto-denies in ${timeoutMin} minutes.`;
+      // #315: say when, not only how long: a reply read hours later should
+      // be able to tell at a glance whether it is still open.
+      `Auto-denies at ${formatClock(entry.expiresAt)} (${timeoutMin} minutes).`;
 
     return this._sendFn!(message);
   }
@@ -361,7 +425,9 @@ export const DEFAULT_APPROVAL_CONFIG: ApprovalConfig = {
   // a timeout or a `deny` reply still denies. `[approval] enabled = false`
   // restores the old flat deny.
   enabled: true,
-  timeoutMs: 300_000,     // 5 minutes
+  // #315: 30 minutes. Five was too short for someone not watching Slack:
+  // Richard answered two hours later. The job waits, not the daemon.
+  timeoutMs: 1_800_000,
   retryAsApproval: true,
   retryWindowMs: 60_000,
 };
@@ -402,4 +468,9 @@ export function approvalConfigFrom(raw: unknown): ApprovalConfig {
     enabled: block['enabled'] !== false,
     timeoutMs: seconds * 1000,
   };
+}
+
+/** #315: a wall-clock time in the daemon's own time zone, e.g. "7:19 PM". */
+export function formatClock(ms: number): string {
+  return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 }
