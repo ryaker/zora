@@ -73,6 +73,7 @@
     "zod": "^4.3.6"
   },
   "optionalDependencies": {
+    "playwright-core": "^1.58.2",
     "sparrowdb": "^0.1.27"
   },
   "peerDependencies": {

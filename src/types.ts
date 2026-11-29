@@ -663,6 +663,33 @@ export interface ZoraConfig {
   hooks?: HookConfigEntry[];
   /** Per-project identity config — name, color, icon for multi-instance differentiation */
   project?: ProjectConfig;
+  /** #298: Zora's own browser; see BrowserConfig. */
+  browser?: BrowserConfig;
+}
+
+// ─── Browser Configuration ──────────────────────────────────────────
+
+/**
+ * #298: the `[browser]` block in config.toml. Validated, with defaults, by
+ * `resolveBrowserConfig()` in src/tools/browser/browser-session.ts.
+ */
+export interface BrowserConfig {
+  /** Offer the browser_* tools. Default true; the browser starts only when one is called. */
+  enabled?: boolean;
+  /** Run without a window. Default true. */
+  headless?: boolean;
+  /** Playwright channel: "chrome" (default) uses installed Google Chrome; "" uses Playwright's Chromium. */
+  channel?: string;
+  /** Path to a Chromium-family binary; wins over channel. Env: ZORA_BROWSER_EXECUTABLE. */
+  executable_path?: string;
+  /** Zora's own profile (cookies, sign-ins). Default ~/.zora/browser/profile. */
+  profile_dir?: string;
+  /** Domains the browser never visits (suffix match: "example.com" covers "www.example.com"). */
+  blocked_domains?: string[];
+  /** Local / private-network hosts the browser may open, e.g. a NAS. Default none. */
+  allow_private_hosts?: string[];
+  /** Close the browser after this many idle minutes. Default 10. */
+  idle_close_minutes?: number;
 }
 
 // ─── Approval Configuration ─────────────────────────────────────────

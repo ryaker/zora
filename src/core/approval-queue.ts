@@ -30,6 +30,8 @@ export interface PendingApproval {
   score: number;
   jobId: string;
   tool: string;
+  /** #298: one line saying what will happen, e.g. `click "Place order" on www.example.com`. */
+  detail?: string;
   resolve: (approved: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
   expiresAt: number;
@@ -42,6 +44,20 @@ export interface PendingApproval {
  * denies at once rather than waiting out the timeout. `void` is accepted for
  * handlers that cannot count recipients (treated as delivered).
  */
+/**
+ * #298: a detail can quote a web page ("click \"<label>\""), and the page
+ * chooses the label. One line, no markdown or mention syntax, bounded — so a
+ * label cannot fake a second request, a token or a reply instruction.
+ */
+export function sanitizeDetail(detail: string): string {
+  // eslint-disable-next-line no-control-regex
+  const flat = detail.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/[`*_~|<>[\]]/g, '')
+    // Only the real token may look like one.
+    .replace(/ZORA-[A-Z0-9]{4}/gi, 'ZORA-····')
+    .replace(/\s+/g, ' ').trim();
+  return flat.length > 200 ? `${flat.slice(0, 199)}…` : flat;
+}
+
 export type ApprovalSendFn = (message: string) => Promise<void | number>;
 
 export class ApprovalQueue {
@@ -110,6 +126,11 @@ export class ApprovalQueue {
     jobId: string;
     tool: string;
     /**
+     * #298: what the call will do, in words. Shown in the prompt after
+     * sanitising: browser details carry page-controlled labels.
+     */
+    detail?: string;
+    /**
      * SEC-27 (review finding): set when `score` is not a per-action
      * irreversibility score and so cannot be compared against the blanket
      * ceiling, which is configured from the per-action flag threshold.
@@ -147,6 +168,7 @@ export class ApprovalQueue {
         score: opts.score,
         jobId: opts.jobId,
         tool: opts.tool,
+        ...(opts.detail ? { detail: sanitizeDetail(opts.detail) } : {}),
         resolve,
         timer,
         expiresAt: Date.now() + this._config.timeoutMs,
@@ -255,6 +277,7 @@ export class ApprovalQueue {
     const message =
       `⚠️ *Zora Action Approval Required*\n\n` +
       `Action: \`${entry.tool}\`\n` +
+      (entry.detail ? `What: ${entry.detail}\n` : '') +
       `Task: \`${entry.action}\`\n` +
       `Risk: ${entry.score}/100 (${this._riskLabel(entry.score)})\n` +
       `Job: \`${entry.jobId}\`\n` +
