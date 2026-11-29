@@ -151,16 +151,17 @@ export class PolicyEngine {
   }
 
   /**
-   * Sets an optional IntentCapsuleManager for goal drift detection.
-   */
-  /**
-   * #298: tells strict drift mode which calls a human approves before they
-   * run (IrreversibilityScorerHook.asksHuman). Unset = none.
+   * #298: lets strict drift mode see that a human just approved this call
+   * (IrreversibilityScorerHook.takeApproval, which consumes a record the
+   * approval gate wrote). Unset = never.
    */
   setApprovalGatedCheck(check: (tool: string, input: Record<string, unknown>) => boolean): void {
     this._approvalGated = check;
   }
 
+  /**
+   * Sets an optional IntentCapsuleManager for goal drift detection.
+   */
   setIntentCapsuleManager(manager: IntentCapsuleManager): void {
     this._intentCapsuleManager = manager;
   }
@@ -809,12 +810,14 @@ export class PolicyEngine {
               // what it found is gated on its own.
               // #298: the same for Zora's browser (reading, and clicks that run
               // unasked) and connector reads. Clicks that ask still ask.
-              // A connector send or delete that asked Richard (the scorer runs
-              // first, in PreToolUse) has his yes; drift must not undo it.
               const readOnly = driftAction === 'unknown'
-                && (isDriftSafeRead(toolName) || isDriftSafeBrowserCall(toolName, input)
-                  || this._approvalGated?.(toolName, input) === true);
-              const destructive = !readOnly && ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
+                && (isDriftSafeRead(toolName, input) || isDriftSafeBrowserCall(toolName, input));
+              // A call Richard approved moments ago in the PreToolUse gate (it
+              // runs before this) has his yes; drift must not undo it. This is
+              // a record of an approval, not a prediction, so a path that
+              // skipped the gate gets no exemption.
+              const approved = !readOnly && this._approvalGated?.(toolName, input) === true;
+              const destructive = !readOnly && !approved && ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
               if (destructive) {
                 log.warn({ sessionId: this._sessionId, driftAction, reason: driftResult.reason }, 'Goal drift blocked (strict mode)');
                 return { behavior: 'deny' as const, message: `Goal drift blocked (strict mode): ${driftResult.reason}` };

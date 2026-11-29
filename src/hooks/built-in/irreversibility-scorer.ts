@@ -308,6 +308,8 @@ export class IrreversibilityScorerHook implements ToolHook {
 
     if (approved) {
       log.warn({ tool: ctx.tool, score, jobId: ctx.jobId }, 'Action approved by human — proceeding');
+      const key = normalizeToolName(ctx.tool);
+      this._approvedAt.set(key, [...(this._approvedAt.get(key) ?? []).slice(-7), Date.now()]);
       return { allow: true };
     }
 
@@ -315,20 +317,24 @@ export class IrreversibilityScorerHook implements ToolHook {
     return { allow: false, reason: `${reason} — denied at approval gate` };
   }
 
+  /** #298: approvals granted by the gate, per tool, consumed by strict drift mode. */
+  private readonly _approvedAt = new Map<string, number[]>();
+
   /**
-   * #298: will this call go to a human before it runs? True when it scores at
-   * or above the flag threshold (and below auto-deny) and the approval queue is
-   * on. Strict goal-drift mode uses it: a send or delete that Richard approves
-   * on Slack must not then be killed by a keyword-overlap heuristic in
-   * canUseTool, which runs after this hook. Pure: records nothing.
+   * #298: did a human approve a call to this tool in the last two minutes?
+   * Consumes the record, so one approval exempts one call from strict drift
+   * mode. canUseTool runs right after this hook, so the window is generous;
+   * input is not compared because SecretRedact may have rewritten it.
    */
-  asksHuman(tool: string, args: Record<string, unknown> | undefined): boolean {
-    if (!this._approvalQueue?.isEnabled()) return false;
-    const { actionKey } = this._classify(tool, args, false);
-    const humanOnly = this._config.humanOnly ?? DEFAULT_HUMAN_ONLY_KINDS;
-    if (humanOnly.includes(actionKey)) return false;
-    const score = this._config.scores[actionKey] ?? 50;
-    return score >= this._config.thresholds.flag && score < this._config.thresholds.auto_deny;
+  takeApproval(tool: string): boolean {
+    const key = normalizeToolName(tool);
+    const list = this._approvedAt.get(key);
+    if (!list) return false;
+    const cutoff = Date.now() - 120_000;
+    while (list.length > 0 && list[0]! < cutoff) list.shift();
+    const hit = list.shift() !== undefined;
+    if (list.length === 0) this._approvedAt.delete(key);
+    return hit;
   }
 
   private _classify(tool: string, args: Record<string, unknown> | undefined, record: boolean): { actionKey: string; detail?: string } {

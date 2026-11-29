@@ -261,6 +261,11 @@ const NON_ASKING: readonly BrowserActionKey[] = ['browse', 'browser_input', 'bro
  * Anything that asks still asks. Read-only: records no authorisation.
  */
 export function isDriftSafeBrowserCall(tool: string, args: Record<string, unknown> | undefined): boolean {
+  // Typed text is model-composed and the page can send it anywhere (review of
+  // #305), so typing is not a drift-safe read. Clicks and choices are on
+  // page-authored elements.
+  const name = zoraBrowserToolName(tool);
+  if (name !== 'browser_click' && name !== 'browser_select') return false;
   const c = classifyBrowserCall(tool, args, { record: false });
   return c !== undefined && NON_ASKING.includes(c.action);
 }
