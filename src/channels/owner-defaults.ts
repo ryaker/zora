@@ -19,6 +19,8 @@
 
 import { qualifyZoraToolName } from '../tools/zora-mcp-server.js';
 import type { CapabilitySet } from '../types/channel.js';
+import { isConnectorRead, normalizeToolName } from '../security/tool-names.js';
+import { classifyByEffect, actionFromOperationArgument } from '../hooks/built-in/irreversibility-scorer.js';
 
 /** Roles that get owner defaults when the capability set doesn't say. */
 export const OWNER_DEFAULT_ROLES: readonly string[] = ['trusted_admin', 'trusted_user'];
@@ -46,23 +48,65 @@ export const OWNER_DEFAULT_TOOLS: readonly string[] = [
 
 const DEFAULT_SET = new Set(OWNER_DEFAULT_TOOLS.map(t => t.toLowerCase()));
 
-/** Does this capability set get owner defaults? An empty set stays denied. */
-export function ownerDefaultsApply(capability: Pick<CapabilitySet, 'role' | 'allowedTools' | 'ownerDefaults'>): boolean {
-  if (capability.allowedTools.length === 0) return false;
-  return capability.ownerDefaults ?? OWNER_DEFAULT_ROLES.includes(capability.role);
+/** Roles that get configured connectors by default: the owner only. */
+export const CONNECTOR_DEFAULT_ROLES: readonly string[] = ['trusted_admin'];
+
+export interface OwnerDefaultScope {
+  /** Zora's own and the built-in tools above. */
+  tools: boolean;
+  /** Configured `[mcp.servers]` connectors (reads, and calls that ask). */
+  connectors: boolean;
 }
 
 /**
- * Is `toolName` an owner default? `connectorServers` are the `[mcp.servers]`
- * names from config.toml: a connector the owner configured is one they meant
- * Zora to use, and its sends and deletes ask (#265, #279).
+ * Which owner defaults does this capability set get? An empty set stays
+ * denied. #319 review: connectors default to `trusted_admin` only. Connector
+ * reads ask nobody, so a `trusted_user` (anyone else the owner lists) reaching
+ * them unlisted could read the owner's mail and Drive. `owner_defaults = true`
+ * opts any role into both; `false` opts out of both.
  */
-export function isOwnerDefaultTool(toolName: string, connectorServers: readonly string[] = []): boolean {
-  const full = toolName.trim().toLowerCase();
-  if (DEFAULT_SET.has(full)) return true;
-  for (const server of connectorServers) {
-    const prefix = `mcp__${server.trim().toLowerCase()}__`;
-    if (prefix !== 'mcp____' && full.startsWith(prefix) && full.length > prefix.length) return true;
+export function ownerDefaultScope(capability: Pick<CapabilitySet, 'role' | 'allowedTools' | 'ownerDefaults'>): OwnerDefaultScope {
+  if (capability.allowedTools.length === 0) return { tools: false, connectors: false };
+  if (typeof capability.ownerDefaults === 'boolean') {
+    return { tools: capability.ownerDefaults, connectors: capability.ownerDefaults };
   }
-  return false;
+  return {
+    tools: OWNER_DEFAULT_ROLES.includes(capability.role),
+    connectors: CONNECTOR_DEFAULT_ROLES.includes(capability.role),
+  };
+}
+
+/** Zora's own and the built-in defaults: exact full name only. */
+export function isOwnerDefaultTool(toolName: string): boolean {
+  return DEFAULT_SET.has(toolName.trim().toLowerCase());
+}
+
+/**
+ * Is this connector call an owner default? `connectorServers` are the
+ * `[mcp.servers]` names from config.toml.
+ *
+ * #319 review: a connector tool is a default only when it reads, or when the
+ * IrreversibilityScorer will make this call ask (send, share, invite, delete,
+ * by the tool's name or, for `create_event` with attendees and other
+ * multi-purpose tools, by its arguments). A write it can't classify
+ * (`create_drive_file`, label changes, drafts) scores the 50-point default
+ * and would run unasked past `destructive_ops = false`, so it is not a
+ * default: it still has to be listed in channel-policy.toml, as before.
+ * Credential and money effects count as "asks" here because the never list
+ * refuses them outright.
+ */
+export function isOwnerDefaultConnectorCall(
+  toolName: string,
+  input: Record<string, unknown> | undefined,
+  connectorServers: readonly string[],
+): boolean {
+  const full = toolName.trim().toLowerCase();
+  const onConnector = connectorServers.some((server) => {
+    const prefix = `mcp__${server.trim().toLowerCase()}__`;
+    return prefix !== 'mcp____' && full.startsWith(prefix) && full.length > prefix.length;
+  });
+  if (!onConnector) return false;
+  if (isConnectorRead(toolName)) return true;
+  if (classifyByEffect(normalizeToolName(toolName)) !== null) return true;
+  return actionFromOperationArgument(toolName, input) !== undefined;
 }

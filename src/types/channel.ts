@@ -49,9 +49,10 @@ export interface CapabilitySet {
    */
   readCommands?: boolean;
   /**
-   * #318: add the owner defaults (OWNER_DEFAULT_TOOLS plus configured
-   * connectors) to allowedTools. Unset = on for trusted_admin / trusted_user,
-   * off for any other role.
+   * #318: add the owner defaults to allowedTools. Unset = Zora's
+   * safe-by-default tools for trusted_admin / trusted_user, and configured
+   * connectors (reads, and calls that ask) for trusted_admin only. true or
+   * false sets both, for any role.
    */
   ownerDefaults?: boolean;
   paramConstraints?: {

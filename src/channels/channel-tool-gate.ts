@@ -10,7 +10,7 @@ import { toolFilterMatches, DESTRUCTIVE_TOOL_NAMES, SHELL_TOOL_ALIASES } from '.
 import { isChannelReadCommand } from '../security/shell-validator.js';
 import { withChannelBaseline, channelDenialMessage } from './channel-tool-access.js';
 import { channelReadCommandsAllowed } from './channel-manager.js';
-import { ownerDefaultsApply, isOwnerDefaultTool } from './owner-defaults.js';
+import { ownerDefaultScope, isOwnerDefaultTool, isOwnerDefaultConnectorCall } from './owner-defaults.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('channel-tool-gate');
@@ -29,7 +29,7 @@ export function buildChannelCanUseTool(
 ): CanUseTool {
   const allowedTools = withChannelBaseline(capability.allowedTools);
   const readCommands = channelReadCommandsAllowed(capability);
-  const ownerDefaults = ownerDefaultsApply(capability);
+  const ownerDefaults = ownerDefaultScope(capability);
   const connectors = options.connectorServers ?? [];
   return async (toolName, input, opts) => {
     // #284: a read-only command (ls, cat, grep, find, …) from a
@@ -54,7 +54,9 @@ export function buildChannelCanUseTool(
     // a new tool works from Slack without hand-editing channel-policy.toml.
     // Only reachability widens: the destructive-op gate below, PolicyEngine,
     // the approval queue and the never list all still apply.
-    if (!toolFilterMatches(allowedTools, toolName) && !(ownerDefaults && isOwnerDefaultTool(toolName, connectors))) {
+    const ownerDefault = (ownerDefaults.tools && isOwnerDefaultTool(toolName))
+      || (ownerDefaults.connectors && isOwnerDefaultConnectorCall(toolName, input, connectors));
+    if (!toolFilterMatches(allowedTools, toolName) && !ownerDefault) {
       log.warn(
         { tool: toolName, channelId: capability.channelId, role: capability.role },
         'Tool blocked by channel capability set'

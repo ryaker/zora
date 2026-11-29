@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { buildChannelCanUseTool } from '../../../src/channels/channel-tool-gate.js';
-import { ownerDefaultsApply, isOwnerDefaultTool, OWNER_DEFAULT_TOOLS } from '../../../src/channels/owner-defaults.js';
+import { ownerDefaultScope, isOwnerDefaultTool, isOwnerDefaultConnectorCall, OWNER_DEFAULT_TOOLS } from '../../../src/channels/owner-defaults.js';
 import { toolFilterMatches, DESTRUCTIVE_TOOL_NAMES } from '../../../src/security/tool-names.js';
 import type { CapabilitySet } from '../../../src/types/channel.js';
 
@@ -17,21 +17,21 @@ const call = (gate: ReturnType<typeof buildChannelCanUseTool>, tool: string, inp
   gate(tool, input, {} as never);
 
 describe('#318 which roles get owner defaults', () => {
-  it('on for trusted_admin and trusted_user, off for others', () => {
-    expect(ownerDefaultsApply(cap('trusted_admin', ['Read']))).toBe(true);
-    expect(ownerDefaultsApply(cap('trusted_user', ['Read']))).toBe(true);
-    expect(ownerDefaultsApply(cap('read_only', ['Read']))).toBe(false);
-    expect(ownerDefaultsApply(cap('guest', ['Read']))).toBe(false);
+  it('tools for trusted_admin and trusted_user; connectors for trusted_admin only', () => {
+    expect(ownerDefaultScope(cap('trusted_admin', ['Read']))).toEqual({ tools: true, connectors: true });
+    expect(ownerDefaultScope(cap('trusted_user', ['Read']))).toEqual({ tools: true, connectors: false });
+    expect(ownerDefaultScope(cap('read_only', ['Read']))).toEqual({ tools: false, connectors: false });
   });
 
-  it('owner_defaults overrides the role, both ways', () => {
-    expect(ownerDefaultsApply(cap('trusted_admin', ['Read'], { ownerDefaults: false }))).toBe(false);
-    expect(ownerDefaultsApply(cap('rich', ['Read'], { ownerDefaults: true }))).toBe(true);
+  it('owner_defaults sets both, for any role', () => {
+    expect(ownerDefaultScope(cap('trusted_admin', ['Read'], { ownerDefaults: false }))).toEqual({ tools: false, connectors: false });
+    expect(ownerDefaultScope(cap('trusted_user', ['Read'], { ownerDefaults: true }))).toEqual({ tools: true, connectors: true });
+    expect(ownerDefaultScope(cap('rich', ['Read'], { ownerDefaults: true }))).toEqual({ tools: true, connectors: true });
   });
 
   it('a denied (empty) set stays denied even with owner_defaults', () => {
-    expect(ownerDefaultsApply(cap('trusted_admin', []))).toBe(false);
-    expect(ownerDefaultsApply(cap('x', [], { ownerDefaults: true }))).toBe(false);
+    expect(ownerDefaultScope(cap('trusted_admin', []))).toEqual({ tools: false, connectors: false });
+    expect(ownerDefaultScope(cap('x', [], { ownerDefaults: true }))).toEqual({ tools: false, connectors: false });
   });
 });
 
@@ -55,13 +55,27 @@ describe('#318 what the defaults are', () => {
     expect(isOwnerDefaultTool('browser_open')).toBe(false);
   });
 
-  it('covers every tool on a configured connector, and only those', () => {
-    expect(isOwnerDefaultTool('mcp__google__search_gmail_messages', ['google'])).toBe(true);
-    expect(isOwnerDefaultTool('mcp__google__send_gmail_message', ['google'])).toBe(true);
-    expect(isOwnerDefaultTool('mcp__googlex__anything', ['google'])).toBe(false);
-    expect(isOwnerDefaultTool('mcp__google__', ['google'])).toBe(false);
-    expect(isOwnerDefaultTool('mcp__other__x', ['google'])).toBe(false);
-    expect(isOwnerDefaultTool('mcp__a__x', [''])).toBe(false);
+  it('connector calls: reads and calls that ask are defaults; unclassified writes are not', () => {
+    const g = ['google'];
+    expect(isOwnerDefaultConnectorCall('mcp__google__search_gmail_messages', {}, g)).toBe(true);
+    expect(isOwnerDefaultConnectorCall('mcp__google__send_gmail_message', {}, g)).toBe(true);
+    expect(isOwnerDefaultConnectorCall('mcp__google__share_drive_file', {}, g)).toBe(true);
+    expect(isOwnerDefaultConnectorCall('mcp__google__delete_event', {}, g)).toBe(true);
+    // create_event emails invitees, so with attendees it asks and is a default.
+    expect(isOwnerDefaultConnectorCall('mcp__google__create_event', { attendees: ['a@b.c'] }, g)).toBe(true);
+    // Without attendees it would run unasked at score 50: must be listed.
+    expect(isOwnerDefaultConnectorCall('mcp__google__create_event', { summary: 'dentist' }, g)).toBe(false);
+    expect(isOwnerDefaultConnectorCall('mcp__google__create_drive_file', {}, g)).toBe(false);
+    expect(isOwnerDefaultConnectorCall('mcp__google__update_doc', {}, g)).toBe(false);
+    expect(isOwnerDefaultConnectorCall('mcp__google__modify_gmail_message_labels', {}, g)).toBe(false);
+  });
+
+  it('only on a configured connector', () => {
+    expect(isOwnerDefaultConnectorCall('mcp__googlex__search_x', {}, ['google'])).toBe(false);
+    expect(isOwnerDefaultConnectorCall('mcp__google__', {}, ['google'])).toBe(false);
+    expect(isOwnerDefaultConnectorCall('mcp__other__list_x', {}, ['google'])).toBe(false);
+    expect(isOwnerDefaultConnectorCall('mcp__a__list_x', {}, [''])).toBe(false);
+    expect(isOwnerDefaultConnectorCall('mcp__zora-tools__memory_forget', {}, ['google'])).toBe(false);
   });
 });
 
@@ -74,10 +88,22 @@ describe('#318 the channel gate', () => {
     expect((await call(gate, 'WebFetch')).behavior).toBe('allow');
   });
 
-  it('reaches configured connectors', async () => {
-    const gate = buildChannelCanUseTool(cap('trusted_user', ['Read']), undefined, { connectorServers: ['google'] });
-    expect((await call(gate, 'mcp__google__list_calendar_events')).behavior).toBe('allow');
-    expect((await call(gate, 'mcp__slack__post')).behavior).toBe('deny');
+  it('the owner reaches configured connectors; a trusted_user does not unless opted in', async () => {
+    const opts = { connectorServers: ['google'] };
+    const owner = buildChannelCanUseTool(cap('trusted_admin', ['Read']), undefined, opts);
+    expect((await call(owner, 'mcp__google__search_gmail_messages')).behavior).toBe('allow');
+    expect((await call(owner, 'mcp__slack__post')).behavior).toBe('deny');
+    expect((await call(owner, 'mcp__google__create_drive_file', { name: 'x' })).behavior).toBe('deny');
+    const friend = buildChannelCanUseTool(cap('trusted_user', ['Read']), undefined, opts);
+    expect((await call(friend, 'mcp__google__search_gmail_messages')).behavior).toBe('deny');
+    expect((await call(friend, 'mcp__zora-tools__browser_open')).behavior).toBe('allow');
+    const optedIn = buildChannelCanUseTool(cap('trusted_user', ['Read'], { ownerDefaults: true }), undefined, opts);
+    expect((await call(optedIn, 'mcp__google__search_gmail_messages')).behavior).toBe('allow');
+  });
+
+  it('a listed connector still works as before, including unclassified writes', async () => {
+    const gate = buildChannelCanUseTool(cap('trusted_user', ['mcp__google__*']), undefined, { connectorServers: ['google'] });
+    expect((await call(gate, 'mcp__google__create_drive_file', { name: 'x' })).behavior).toBe('allow');
   });
 
   it('still delegates to PolicyEngine canUseTool, so asks and denials there still win', async () => {
