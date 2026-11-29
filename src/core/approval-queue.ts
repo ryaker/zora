@@ -9,6 +9,7 @@
 
 import crypto from 'node:crypto';
 import { createLogger } from '../utils/logger.js';
+import { toolNameEquals } from '../security/tool-names.js';
 
 const log = createLogger('approval-queue');
 
@@ -49,6 +50,19 @@ export class ApprovalQueue {
   private _blanketAllowUntil = 0;         // epoch ms; 0 = no blanket; Number.MAX_SAFE_INTEGER = session
   private _blanketMaxScore = 0;           // max score covered by blanket
   private _blanketSessionScoped = false;  // true when allow-session set
+  /**
+   * #198: who a reply-created blanket covers. The approver saw one tool in one
+   * job; the grant must not spill onto other tools or jobs. null = unscoped,
+   * only for the config-driven setSessionBlanketAllow (auto_approve_low_risk).
+   */
+  private _blanketScope: { tool: string; jobId: string } | null = null;
+
+  private _blanketCovers(opts: { score: number; tool?: string; jobId?: string; bypassBlanketAllow?: boolean }): boolean {
+    const active = this._blanketSessionScoped || Date.now() < this._blanketAllowUntil;
+    if (!active || opts.bypassBlanketAllow || !(opts.score < this._blanketMaxScore)) return false;
+    if (!this._blanketScope) return true;
+    return Boolean(opts.tool) && toolNameEquals(opts.tool as string, this._blanketScope.tool) && opts.jobId === this._blanketScope.jobId;
+  }
 
   constructor(private readonly _config: ApprovalConfig) {}
 
@@ -80,10 +94,9 @@ export class ApprovalQueue {
    * work (LLM synthesis) whose result could only be discarded. It mirrors
    * request()'s own gates and never approves anything itself.
    */
-  canDecide(opts: { score: number; bypassBlanketAllow?: boolean }): boolean {
+  canDecide(opts: { score: number; tool?: string; jobId?: string; bypassBlanketAllow?: boolean }): boolean {
     if (!this._config.enabled) return false;
-    const blanketActive = this._blanketSessionScoped || Date.now() < this._blanketAllowUntil;
-    if (blanketActive && !opts.bypassBlanketAllow && opts.score < this._blanketMaxScore) return true;
+    if (this._blanketCovers(opts)) return true;
     return this._sendFn !== undefined;
   }
 
@@ -105,8 +118,7 @@ export class ApprovalQueue {
     bypassBlanketAllow?: boolean;
   }): Promise<boolean> {
     // Check blanket allow window (session-scoped uses boolean to avoid Date(Infinity) crash)
-    const blanketActive = this._blanketSessionScoped || Date.now() < this._blanketAllowUntil;
-    if (blanketActive && !opts.bypassBlanketAllow && opts.score < this._blanketMaxScore) {
+    if (this._blanketCovers(opts)) {
       log.info({ tool: opts.tool, score: opts.score }, 'Action covered by blanket allow');
       return true;
     }
@@ -181,13 +193,15 @@ export class ApprovalQueue {
         this._blanketAllowUntil = Date.now() + 30 * 60 * 1000;
         this._blanketMaxScore = blanketMaxScore;
         this._blanketSessionScoped = false;
+        this._blanketScope = { tool: entry.tool, jobId: entry.jobId };
         log.info({ until: new Date(this._blanketAllowUntil).toISOString() }, 'Blanket allow (30m) set');
         break;
       }
       case 'allow-session':
         this._blanketSessionScoped = true;
         this._blanketMaxScore = blanketMaxScore;
-        log.warn({ maxScore: blanketMaxScore }, 'Blanket allow-session set — all actions below threshold skip approval this session');
+        this._blanketScope = { tool: entry.tool, jobId: entry.jobId };
+        log.warn({ maxScore: blanketMaxScore, tool: entry.tool }, 'Blanket allow-session set — covers only this tool in this job, below the threshold');
         break;
     }
 
@@ -209,6 +223,7 @@ export class ApprovalQueue {
     }
     this._blanketSessionScoped = true;
     this._blanketMaxScore = maxScore;
+    this._blanketScope = null;
     log.info({ maxScore }, 'auto_approve_low_risk: session blanket allow pre-activated');
   }
 
@@ -248,8 +263,8 @@ export class ApprovalQueue {
       // accepts it with or without.
       `Reply with:\n` +
       `  approve ${entry.id} allow — approve once\n` +
-      `  approve ${entry.id} allow-30m — approve all similar (30 min)\n` +
-      `  approve ${entry.id} allow-session — approve all this session\n` +
+      `  approve ${entry.id} allow-30m — approve this tool in this job (30 min)\n` +
+      `  approve ${entry.id} allow-session — approve this tool in this job for the session\n` +
       `  approve ${entry.id} deny — block this action\n\n` +
       `Auto-denies in ${timeoutMin} minutes.`;
 
