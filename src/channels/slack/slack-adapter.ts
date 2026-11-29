@@ -12,9 +12,11 @@
  * Which events are answered:
  *  - DMs (`message` with channel_type "im")           → channelId "direct"
  *  - channel mentions (`app_mention`)                 → channelId = Slack channel ID
- * Plain channel chatter is ignored on purpose: Zora acts on what it is
- * addressed with, and `message` + `app_mention` would otherwise both fire for
- * one mention and run the task twice.
+ *  - #306: replies in a thread Zora has answered in   → same, no mention needed
+ *    (needs the `message.channels` event; without it only mentions arrive)
+ * Other channel chatter is ignored on purpose: Zora acts on what it is
+ * addressed with. When a thread reply also mentions Zora, `message` and
+ * `app_mention` both fire; the seen-set below runs it once.
  *
  * Credentials (bot token xoxb-…, app token xapp-…) are never read here; the
  * caller passes them in. Under OneCLI they are placeholders and the gateway
@@ -61,6 +63,8 @@ export interface SlackAdapterOptions {
 const MAX_CHUNK = 3500;
 /** Remember recent message IDs so Slack redeliveries don't run a task twice. */
 const SEEN_LIMIT = 500;
+/** Threads Zora has replied in, remembered so a reply there needs no mention (#306). */
+const THREAD_LIMIT = 500;
 
 /**
  * Build an HTTP(S) proxy agent from the standard proxy env vars, or undefined.
@@ -85,6 +89,7 @@ export class SlackAdapter implements IChannelAdapter {
   private _botUserId: string | null = null;
   private _handler: ((msg: ChannelMessage) => Promise<void>) | null = null;
   private readonly _seen = new Set<string>();
+  private readonly _threads = new Set<string>();
 
   constructor(botToken: string, appToken: string, options: SlackAdapterOptions = {}) {
     const agent = slackProxyAgent();
@@ -134,6 +139,7 @@ export class SlackAdapter implements IChannelAdapter {
     } else {
       // Reply in the thread of the message we are answering.
       threadTs = options?.quoteMessageId;
+      if (threadTs) remember(this._threads, `${target}:${threadTs}`, THREAD_LIMIT);
     }
 
     for (const text of chunk(content)) {
@@ -175,15 +181,14 @@ export class SlackAdapter implements IChannelAdapter {
     if (this._botUserId && event.user === this._botUserId) return null;
 
     const isDM = event.channel_type === 'im';
-    if (kind === 'message' && !isDM) return null;
+    // #306: a channel `message` counts only as a reply in a thread Zora is in.
+    const inOurThread =
+      typeof event.thread_ts === 'string' && this._threads.has(`${event.channel}:${event.thread_ts}`);
+    if (kind === 'message' && !isDM && !inOurThread) return null;
     if (kind === 'app_mention' && isDM) return null;
 
     if (this._seen.has(event.ts + ':' + event.channel)) return null;
-    this._seen.add(event.ts + ':' + event.channel);
-    if (this._seen.size > SEEN_LIMIT) {
-      const oldest = this._seen.values().next().value;
-      if (oldest !== undefined) this._seen.delete(oldest);
-    }
+    remember(this._seen, event.ts + ':' + event.channel, SEEN_LIMIT);
 
     let text = typeof event.text === 'string' ? event.text : '';
     if (this._botUserId) {
@@ -203,6 +208,15 @@ export class SlackAdapter implements IChannelAdapter {
       content: text,
       timestamp: new Date(Number(event.ts) * 1000),
     };
+  }
+}
+
+/** Add to a bounded set, evicting the oldest entry past the limit. */
+function remember(set: Set<string>, value: string, limit: number): void {
+  set.add(value);
+  if (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
   }
 }
 

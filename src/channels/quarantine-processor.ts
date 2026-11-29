@@ -85,6 +85,13 @@ export class QuarantineProcessor {
   async process(
     message: ChannelMessage,
     _capability: CapabilitySet,  // Available for future per-role prompt tuning
+    /**
+     * #306: earlier turns of this conversation (already screened when they
+     * arrived), so a bare follow-up is read as the answer it is. Context for
+     * the goal only; the pre-screen and the suspicion verdict cover the new
+     * message.
+     */
+    history = "",
   ): Promise<StructuredIntent> {
     // Pre-screen for known injection patterns before even calling LLM.
     // Normalize encoded variants (URL, unicode escapes, base64) so encoded payloads
@@ -113,7 +120,7 @@ export class QuarantineProcessor {
     }
 
     try {
-      const rawText = await this._runQuarantineLLM(message.content);
+      const rawText = await this._runQuarantineLLM(buildQuarantineInput(message.content, history));
       const parsed = this.parseQuarantineOutput(rawText);
 
       return {
@@ -140,9 +147,9 @@ export class QuarantineProcessor {
    * Uses claude-agent-sdk with allowedTools: [] to enforce no-tool execution.
    * Returns the raw text output from the LLM.
    */
-  private async _runQuarantineLLM(messageContent: string): Promise<string> {
-    if (this.backend === "ollama") return this._runOllama(messageContent);
-    const prompt = `Extract the intent from this message:\n\n${messageContent}`;
+  private async _runQuarantineLLM(input: string): Promise<string> {
+    if (this.backend === "ollama") return this._runOllama(input);
+    const prompt = input;
 
     const sdkQuery = query({
       prompt,
@@ -186,7 +193,7 @@ export class QuarantineProcessor {
   }
 
   /** #250: tool-less single-shot completion against a local Ollama daemon. */
-  private async _runOllama(messageContent: string): Promise<string> {
+  private async _runOllama(input: string): Promise<string> {
     const res = await fetch(`${this.endpoint}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -197,7 +204,7 @@ export class QuarantineProcessor {
         // No `tools` field: the model has no way to call anything (INVARIANT-4).
         messages: [
           { role: "system", content: QUARANTINE_SYSTEM_PROMPT },
-          { role: "user", content: `Extract the intent from this message:\n\n${messageContent}` },
+          { role: "user", content: input },
         ],
       }),
       signal: AbortSignal.timeout(60_000),
@@ -238,6 +245,27 @@ export class QuarantineProcessor {
       };
     }
   }
+}
+
+/**
+ * #306: the quarantine LLM's user turn. With history, the earlier turns come
+ * first, marked as context, and the new message last, so the goal names what
+ * the new message completes ("Send the test email to ryaker@…") instead of
+ * the bare words ("The user shared an email address").
+ */
+export function buildQuarantineInput(messageContent: string, history = ""): string {
+  if (!history) return `Extract the intent from this message:\n\n${messageContent}`;
+  return [
+    "Earlier turns of this conversation, for context only. Judge suspicion on the NEW MESSAGE alone:",
+    "<earlier_turns>",
+    history.replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+    "</earlier_turns>",
+    "",
+    "Extract the intent from the NEW MESSAGE. If it answers or continues an earlier turn (for example it supplies an address the assistant asked for), the goal is the completed request.",
+    "",
+    "NEW MESSAGE:",
+    messageContent,
+  ].join("\n");
 }
 
 /**
