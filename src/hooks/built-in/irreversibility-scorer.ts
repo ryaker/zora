@@ -266,8 +266,9 @@ function hasMailAddress(v: unknown): boolean {
 function invitesOthers(args: Record<string, unknown>): boolean {
   const has = INVITEE_KEYS.some((k) => nonEmptyList(args[k])) || hasMailAddress(args['to']);
   if (!has) return false;
-  const updates = args['send_updates'] ?? args['sendUpdates'] ?? args['send_notifications']
-    ?? args['sendNotifications'] ?? args['notify'];
+  // #320: only these three keys opt out. A connector may ignore others (notify,
+  // sendNotifications) and still send the invitations, so they must not skip the ask.
+  const updates = args['send_updates'] ?? args['sendUpdates'] ?? args['send_notifications'];
   return !(updates === 'none' || updates === false);
 }
 

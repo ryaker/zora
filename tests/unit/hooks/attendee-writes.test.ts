@@ -28,10 +28,18 @@ describe('#320 invitations are sends', () => {
 
   it.each([
     { guests: ['a@b.c'], sendUpdates: 'none' },
-    { recipients: ['a@b.c'], notify: false },
-    { attendees: ['a@b.c'], sendNotifications: false },
+    { recipients: ['a@b.c'], send_updates: 'none' },
+    { attendees: ['a@b.c'], send_notifications: false },
   ])('explicit opt-out %j is not a send', (args) => {
     expect(classify(T, args)).toBeUndefined();
+  });
+
+  it.each([
+    { recipients: ['a@b.c'], notify: false },
+    { attendees: ['a@b.c'], sendNotifications: false },
+    { attendees: ['a@b.c'], notify: 'none' },
+  ])('unrecognised opt-out key %j still asks', (args) => {
+    expect(classify(T, args)).toBe('send_message');
   });
 
   it.each([{ title: 'x' }, { guests: [] }, { to: '/tmp/new-name.txt' }, { to: '' }])(
