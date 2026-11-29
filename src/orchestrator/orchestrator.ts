@@ -1499,6 +1499,37 @@ export class Orchestrator {
     return [...this._activeJobProviders.keys()];
   }
 
+  /**
+   * #289: record a failed provider attempt in the session log only.
+   *
+   * Written to the job's JSONL (so `session replay` and audits can reconstruct
+   * every model request) but never pushed to `taskContext.history` or sent to
+   * `onEvent`, so the next provider's context is unchanged. The error text is
+   * the normalizer's safe message, not the raw provider string. Bounded by
+   * MAX_FAILOVER_DEPTH: at most one event per hop, two sites.
+   */
+  private _recordAttempt(
+    writer: BufferedSessionWriter,
+    provider: string,
+    nextProvider: string | null,
+    normalized: { category: string; safeMessage: string },
+    failoverDepth: number,
+  ): void {
+    writer.append({
+      type: 'attempt',
+      timestamp: new Date(),
+      source: 'orchestrator',
+      content: {
+        provider,
+        outcome: nextProvider ? 'failed_over' : 'failed',
+        nextProvider,
+        category: normalized.category,
+        error: normalized.safeMessage,
+        failoverDepth,
+      },
+    });
+  }
+
   /** Tracks errors that have already been through the failover path */
   private static readonly _failoverErrors = new WeakSet<Error>();
 
@@ -1902,6 +1933,7 @@ export class Orchestrator {
               provider,
               error,
             );
+            this._recordAttempt(bufferedWriter, provider.name, failoverResult?.nextProvider.name ?? null, normalized, failoverDepth);
 
             if (failoverResult) {
               // on_failover notification — gated by notifications.on_failover
@@ -1941,6 +1973,7 @@ export class Orchestrator {
             provider,
             err,
           );
+          this._recordAttempt(bufferedWriter, provider.name, failoverResult?.nextProvider.name ?? null, this._errorNormalizer.normalize(err.message), failoverDepth);
 
           if (failoverResult) {
             // on_failover notification — gated by notifications.on_failover

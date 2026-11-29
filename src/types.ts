@@ -80,6 +80,8 @@ export type AgentEventType =
   | 'error'
   | 'done'
   | 'steering'
+  // #289: failed provider attempt; session log only, never model history
+  | 'attempt'
   // TYPE-11: Lifecycle markers for fine-grained streaming
   | 'task.start'
   | 'task.end'
