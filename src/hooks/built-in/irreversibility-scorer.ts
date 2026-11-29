@@ -248,11 +248,26 @@ export function actionFromOperationArgument(
   return undefined;
 }
 
+/** Keys whose non-empty value names people the call will notify. */
+const INVITEE_KEYS = ['attendees', 'guests', 'invitees', 'participants', 'recipients', 'cc', 'bcc'];
+
+function nonEmptyList(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === 'string') return v.trim() !== '';
+  return !!v && typeof v === 'object' && Object.keys(v as object).length > 0;
+}
+
+/** #320: `to` is also a path in rename/move tools, so only an address counts. */
+function hasMailAddress(v: unknown): boolean {
+  const vals = Array.isArray(v) ? v : [v];
+  return vals.some((x) => typeof x === 'string' && /\S+@\S+/.test(x));
+}
+
 function invitesOthers(args: Record<string, unknown>): boolean {
-  const attendees = args['attendees'];
-  const has = Array.isArray(attendees) ? attendees.length > 0 : typeof attendees === 'string' && attendees.trim() !== '';
+  const has = INVITEE_KEYS.some((k) => nonEmptyList(args[k])) || hasMailAddress(args['to']);
   if (!has) return false;
-  const updates = args['send_updates'] ?? args['sendUpdates'] ?? args['send_notifications'];
+  const updates = args['send_updates'] ?? args['sendUpdates'] ?? args['send_notifications']
+    ?? args['sendNotifications'] ?? args['notify'];
   return !(updates === 'none' || updates === false);
 }
 
