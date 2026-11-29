@@ -151,9 +151,18 @@ export function toolToAction(tool: string, selfIdentityServers: readonly string[
 }
 
 /** Read-shaped verbs: a tool that starts with one of these never sends or deletes. */
-const READ_VERBS = new Set(['get', 'list', 'read', 'search', 'fetch', 'view', 'find', 'query', 'describe', 'show', 'download']);
+const READ_VERBS = new Set(['get', 'list', 'read', 'search', 'fetch', 'view', 'find', 'query', 'describe', 'show', 'download', 'check']);
 /** Verbs that put something in front of another person. Drafts are not sends. */
-const SEND_VERBS = new Set(['send', 'post', 'reply', 'forward', 'publish', 'tweet', 'share', 'invite', 'respond', 'schedule', 'broadcast']);
+const SEND_VERBS = new Set(['send', 'post', 'reply', 'forward', 'publish', 'tweet', 'share', 'invite', 'respond', 'schedule', 'broadcast',
+  // #279: `grant` is how workspace-mcp's manage_drive_access shares a file with
+  // someone; `rsvp` answers an invitation as the user.
+  'grant', 'rsvp']);
+/**
+ * #279: changing who can open something is sharing it. `set_drive_file_permissions`
+ * carries no send verb, so without this it ran unasked. Read verbs still win
+ * (`get_file_permissions`, `check_permissions`).
+ */
+const SHARING_NOUNS = new Set(['permission', 'permissions', 'acl', 'acls']);
 /** #200: moving money or trading — never, even with approval. */
 const MONEY_MOVEMENT_TOKENS = new Set(['wire', 'withdraw', 'withdrawal', 'payout', 'trade', 'trading']);
 /** `transfer` alone is also a file or ownership transfer; it needs a money noun. */
@@ -201,6 +210,7 @@ export function classifyByEffect(
   // `slack_send_message`: the verb may follow a service prefix.
   if (tokens.some((t) => DELETE_VERBS.has(t))) return 'delete';
   if (tokens.some((t) => SEND_VERBS.has(t))) return 'send';
+  if (tokens.some((t) => SHARING_NOUNS.has(t))) return 'send';
   return null;
 }
 
@@ -227,7 +237,37 @@ export function actionFromOperationArgument(
     if (effect === 'delete') return 'remote_delete';
     if (effect === 'send') return isSelfIdentityServer(tool, selfIdentityServers) ? 'send_as_zora' : 'send_message';
   }
+  // #279: some operations reach other people through an argument, not a verb.
+  // `manage_event` with attendees emails them invitations as the user unless
+  // `send_updates` is "none"; a Gmail filter with a forward address sends
+  // every matching message to someone else from then on.
+  if (invitesOthers(args) || forwardsMail(args)) {
+    return isSelfIdentityServer(tool, selfIdentityServers) ? 'send_as_zora' : 'send_message';
+  }
   return undefined;
+}
+
+function invitesOthers(args: Record<string, unknown>): boolean {
+  const attendees = args['attendees'];
+  const has = Array.isArray(attendees) ? attendees.length > 0 : typeof attendees === 'string' && attendees.trim() !== '';
+  if (!has) return false;
+  const updates = args['send_updates'] ?? args['sendUpdates'] ?? args['send_notifications'];
+  return !(updates === 'none' || updates === false);
+}
+
+/** A non-empty `forward`/`forward_to` value at the top level or one object deep. */
+function forwardsMail(args: Record<string, unknown>): boolean {
+  const isForwardKey = (k: string) => /^forward(_?to|ing_?address)?$/i.test(k);
+  const nonEmpty = (v: unknown) => (typeof v === 'string' && v.trim() !== '') || (Array.isArray(v) && v.length > 0);
+  for (const [k, v] of Object.entries(args)) {
+    if (isForwardKey(k) && nonEmpty(v)) return true;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) {
+        if (isForwardKey(k2) && nonEmpty(v2)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** The server segment of `mcp__<server>__<tool>`, or undefined for a bare name. */

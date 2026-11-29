@@ -399,7 +399,10 @@ scores as `remote_delete` (85, asks). Names that start with a read verb (`get`,
 name classifies as none of these (such as `manage_event`) is classified by its
 `action`/`operation`/`op`/`mode`/`method`/`type` argument, so
 `manage_event` with `action = "delete"` asks; the argument can only make a call
-stricter.
+stricter. Such a tool also asks when its arguments reach other people: a
+non-empty `attendees` (unless `send_updates = "none"`) or a `forward` address.
+`grant` and `rsvp` count as send verbs, and a name about permissions or ACLs
+(`set_drive_file_permissions`) counts as sharing.
 
 ### `[browser]`
 
