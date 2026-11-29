@@ -13,7 +13,19 @@ import { toolNameEquals } from '../security/tool-names.js';
 
 const log = createLogger('approval-queue');
 
-export type ApprovalDecision = 'allow' | 'deny' | 'allow-30m' | 'allow-session';
+export type ApprovalDecision = 'allow' | 'deny' | 'allow-30m' | 'allow-session' | 'allow-rule';
+
+/**
+ * #308: a rule the requester derived from the action itself (never from reply
+ * text). `allow-rule` approves this action and calls `apply()`, which adds the
+ * rule to that job's grants. A request without a rule treats `allow-rule` as a
+ * plain `allow` (once), so the reply can never widen anything.
+ */
+export interface ApprovalRule {
+  /** One line the approver sees, e.g. `git push to origin: agent/foo`. */
+  description: string;
+  apply: () => void;
+}
 
 export interface ApprovalConfig {
   enabled: boolean;
@@ -32,6 +44,7 @@ export interface PendingApproval {
   tool: string;
   /** #298: one line saying what will happen, e.g. `click "Place order" on www.example.com`. */
   detail?: string;
+  rule?: ApprovalRule;
   resolve: (approved: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
   expiresAt: number;
@@ -138,6 +151,8 @@ export class ApprovalQueue {
      * sanitising: browser details carry page-controlled labels.
      */
     detail?: string;
+    /** #308: rule offered to the approver as `allow-rule`; see ApprovalRule. */
+    rule?: ApprovalRule;
     /**
      * SEC-27 (review finding): set when `score` is not a per-action
      * irreversibility score and so cannot be compared against the blanket
@@ -177,6 +192,7 @@ export class ApprovalQueue {
         jobId: opts.jobId,
         tool: opts.tool,
         ...(opts.detail ? { detail: sanitizeDetail(opts.detail) } : {}),
+        ...(opts.rule ? { rule: { description: sanitizeDetail(opts.rule.description), apply: opts.rule.apply } } : {}),
         resolve,
         timer,
         expiresAt: Date.now() + this._config.timeoutMs,
@@ -219,6 +235,17 @@ export class ApprovalQueue {
     // Blanket threshold: score must be below the configured flag threshold to qualify
     const blanketMaxScore = this._config.flagThreshold ?? 80;
     switch (decision) {
+      case 'allow-rule': {
+        if (entry.rule) {
+          try {
+            entry.rule.apply();
+            log.warn({ tool: entry.tool, jobId: entry.jobId, rule: entry.rule.description }, 'Approval rule added to job grants');
+          } catch (err) {
+            log.error({ errName: err instanceof Error ? err.name : typeof err }, 'Approval rule could not be applied — approved once only');
+          }
+        }
+        break;
+      }
       case 'allow-30m': {
         this._blanketAllowUntil = Date.now() + 30 * 60 * 1000;
         this._blanketMaxScore = blanketMaxScore;
@@ -270,7 +297,7 @@ export class ApprovalQueue {
    * because the alternation tried `allow` first.
    */
   parseApprovalCommand(text: string): { token: string; decision: ApprovalDecision } | null {
-    const match = /^\/?approve\s+(ZORA-[A-Z0-9]{4})\s+(allow-30m|allow-session|allow|deny)\s*$/i.exec(text.trim());
+    const match = /^\/?approve\s+(ZORA-[A-Z0-9]{4})\s+(allow-rule|allow-30m|allow-session|allow|deny)\s*$/i.exec(text.trim());
     if (!match) return null;
     return {
       token: match[1]!.toUpperCase(),
@@ -292,6 +319,7 @@ export class ApprovalQueue {
       // accepts it with or without.
       `Reply with:\n` +
       `  approve ${entry.id} allow — approve once\n` +
+      (entry.rule ? `  approve ${entry.id} allow-rule — approve this and later matching actions in this job: ${entry.rule.description}\n` : '') +
       `  approve ${entry.id} allow-30m — approve this tool in this job (30 min)\n` +
       `  approve ${entry.id} allow-session — approve this tool in this job for the session\n` +
       `  approve ${entry.id} deny — block this action\n\n` +
