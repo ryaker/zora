@@ -812,11 +812,13 @@ export interface RoutineConfig {
 }
 
 export interface RoutineGrant {
-  action: 'git_push';
-  /** Branch globs (`*` wildcard) a push may target. */
-  branches: string[];
-  /** Remote names a push may target (URLs never match). */
-  remotes: string[];
+  action: 'git_push' | 'send_message';
+  /** git_push: branch globs (`*` wildcard) a push may target. */
+  branches?: string[];
+  /** git_push: remote names a push may target (URLs never match). */
+  remotes?: string[];
+  /** send_message (#309): exact channel/chat/recipient ids a send may target. */
+  destinations?: string[];
 }
 
 export type RoutineDoes = 'act' | 'notify';
