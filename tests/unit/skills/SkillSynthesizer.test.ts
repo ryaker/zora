@@ -396,3 +396,29 @@ describe('SkillSynthesizer approval flow (#201)', () => {
     await expect(fs.access(path.join(baseDir, 'skills', 'flow-demo', 'SKILL.md'))).rejects.toThrow();
   });
 });
+
+describe('one allow-session reply covers later skill saves (#233)', () => {
+  it('uses a stable job id, so the second save needs no new prompt', async () => {
+    const cfg = { enabled: true, timeoutMs: 5000, retryAsApproval: false, retryWindowMs: 0, flagThreshold: 80 };
+    const q = new ApprovalQueue(cfg);
+    let msg = '';
+    q.setSendHandler(async (m) => { msg = m; return 1; });
+    const tty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+    try {
+      const provider = { name: 'fake', execute: vi.fn() } as unknown as import('../../../src/types.js').LLMProvider;
+      const synth = new SkillSynthesizer({ baseDir: await fs.mkdtemp(path.join(os.tmpdir(), 'zs-')), provider });
+      synth.setApprovalQueue(q);
+      const session = { taskDescription: 't', toolCalls: 20, turns: 20 };
+      const confirm = (n: string) => (synth as unknown as { _confirmWithUser(n: string, c: string, s: unknown): Promise<boolean> })._confirmWithUser(n, 'body', session);
+      const first = confirm('skill-a');
+      await vi.waitFor(() => expect(msg).not.toBe(''));
+      q.handleReply(/ZORA-[A-Z0-9]{4}/.exec(msg)![0], 'allow-session');
+      await expect(first).resolves.toBe(true);
+      await expect(confirm('skill-b')).resolves.toBe(true);
+      expect(q.getPendingCount()).toBe(0);
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { value: tty, configurable: true });
+    }
+  });
+});

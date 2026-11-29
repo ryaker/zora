@@ -354,7 +354,7 @@ export class SkillSynthesizer {
    */
   /** True when _confirmWithUser() has some route to a yes/no answer. */
   private _canConfirm(): boolean {
-    return this._skipConfirmation || Boolean(process.stdin.isTTY) || Boolean(this._approvalQueue?.canDecide({ score: SYNTH_APPROVAL_SCORE }));
+    return this._skipConfirmation || Boolean(process.stdin.isTTY) || Boolean(this._approvalQueue?.canDecide({ score: SYNTH_APPROVAL_SCORE, tool: 'SkillSynthesizer', jobId: SYNTH_JOB_ID }));
   }
 
   private async _confirmWithUser(name: string, content: string, session: SessionSummary): Promise<boolean> {
@@ -368,7 +368,11 @@ export class SkillSynthesizer {
           const approved = await this._approvalQueue.request({
             action: `Save auto-generated skill: ${name}\n\n${content.slice(0, 500)}${content.length > 500 ? '\n…(truncated)' : ''}`,
             score: SYNTH_APPROVAL_SCORE,  // Medium risk — writing a new file to the skills dir
-            jobId: `skill-synthesizer:${name}`,
+            // #233/#198: one stable id for every save, so an allow-session reply on one
+            // skill is the "save synthesized skills" grant. Reply blankets are scoped to
+            // tool+jobId, and a per-skill id would make each save ask again. The skill
+            // name stays in the action text the approver reads.
+            jobId: SYNTH_JOB_ID,
             tool: 'SkillSynthesizer',
           });
           if (!approved) {
@@ -402,6 +406,7 @@ export class SkillSynthesizer {
 }
 
 // #174: shared so the pre-synthesis check and the real request agree on the score.
+const SYNTH_JOB_ID = 'skill-synthesizer';
 const SYNTH_APPROVAL_SCORE = 50;
 
 // ─── Synthesis Prompt ─────────────────────────────────────────────────
