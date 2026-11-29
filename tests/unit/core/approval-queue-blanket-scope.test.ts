@@ -59,3 +59,24 @@ describe('config pre-activated session blanket stays unscoped', () => {
     await expect(q.request({ ...base, score: 30, tool: 'Anything', jobId: 'zz' })).resolves.toBe(true);
   });
 });
+
+describe('reply grants do not disturb the configured low-risk blanket (#296)', () => {
+  it.each(['allow-30m', 'allow-session'] as const)('%s leaves auto_approve_low_risk intact, even after 30m', async (decision) => {
+    vi.useFakeTimers();
+    try {
+      const h = queue();
+      h.q.setSessionBlanketAllow(40);
+      const p = h.q.request({ ...base, score: 60 }); // above the config blanket -> asks
+      await vi.waitFor(() => expect(h.sent()).not.toBe(''));
+      h.q.handleReply(h.token(), decision);
+      await p;
+      vi.advanceTimersByTime(31 * 60 * 1000);
+      // any tool/job, low risk: still auto-approved
+      await expect(h.q.request({ ...base, score: 30, tool: 'Write', jobId: 'other' })).resolves.toBe(true);
+      // the reply grant stays scoped to Bash/j1
+      expect(h.q.canDecide({ score: 60, tool: 'Write', jobId: 'other' })).toBe(true); // via sendFn only
+      void h.q.request({ ...base, score: 60, tool: 'Write', jobId: 'other' });
+      expect(h.q.getPendingCount()).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+});
