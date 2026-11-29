@@ -49,6 +49,20 @@ describe('#309 send grants', () => {
     expect(findCoveringGrant([{ id: 'x', action: 'send_message' }], 'send_message', { channel: '#ops' })).toBeNull();
   });
 
+  it.each(['user', 'users', 'email', 'address', 'phone', 'conversation', 'channel_name', 'webhook_url', 'To'])(
+    'does not match when an unrecognised destination-like key (%s) rides along (#313)',
+    async (key) => {
+      const { h, audited } = hook([grant]);
+      expect((await send(h, { channel: '#ops', [key]: 'someone-else' })).allow).toBe(false);
+      expect(audited).toEqual([]);
+    },
+  );
+
+  it('still matches with unrelated keys such as text and thread_ts', async () => {
+    const { h } = hook([grant]);
+    expect((await send(h, { channel: '#ops', text: 'hi', thread_ts: '1.2', blocks: [] })).allow).toBe(true);
+  });
+
   it('extractSendDestinations rejects non-string and empty values', () => {
     expect(extractSendDestinations({ to: ['a', 'b'] })).toEqual(['a', 'b']);
     expect(extractSendDestinations({ to: 5 })).toBeNull();

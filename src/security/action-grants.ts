@@ -39,11 +39,21 @@ export interface ActionGrant {
 const DESTINATION_KEYS = ['channel', 'channel_id', 'chat_id', 'to', 'recipient', 'recipients', 'cc', 'bcc'];
 
 /**
+ * Key names that look like they route a message to someone/somewhere. Any such
+ * key that is not in DESTINATION_KEYS makes the send unmatchable (#313): we cannot
+ * tell what it targets, so a grant on a listed key must not cover it.
+ */
+const DEST_LIKE_RE = /(^to$|recipient|receiver|user|email|mail|address|phone|number|conversation|channel|chat|dest|target|group|member|participant|handle|mention|webhook|url|contact|room|team|workspace|dm$|^dm)/i;
+
+/**
  * Every destination a send names, or null when it names none or anything
  * unparseable (non-string value, empty entry): fail closed so the prompt runs.
  */
 export function extractSendDestinations(input: Record<string, unknown>): string[] | null {
   const out: string[] = [];
+  for (const key of Object.keys(input)) {
+    if (!DESTINATION_KEYS.includes(key) && DEST_LIKE_RE.test(key)) return null;
+  }
   for (const key of DESTINATION_KEYS) {
     const v = input[key];
     if (v === undefined || v === null) continue;
