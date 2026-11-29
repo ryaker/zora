@@ -824,8 +824,9 @@ export class PolicyEngine {
               // the goal, is how a hijacked Zora would send what it read out
               // (in the query, the path or a subdomain). Not a hard deny, so
               // "open Hacker News" still works: Richard sees the exact URL and
-              // says yes or no. Score 85 is above blanketMaxScore, so a blanket
-              // allow never answers it. No approval path → deny, as before.
+              // says yes or no. bypassBlanketAllow: a blanket (auto_approve_low_risk,
+              // an "allow session" reply) must never answer it, whatever the
+              // flag threshold (review of #305). No approval path → deny, as before.
               if (destructive && zoraBrowserToolName(toolName) === 'browser_open' && this._approvalQueue?.isEnabled()) {
                 const url = typeof input['url'] === 'string' ? input['url'] : '';
                 const ok = await this._approvalQueue.request({
@@ -834,6 +835,7 @@ export class PolicyEngine {
                   jobId: this._sessionId ?? 'unknown',
                   tool: toolName,
                   detail: `open ${url.slice(0, 300)} (not a link on a page Zora read, and not a site the task named)`,
+                  bypassBlanketAllow: true,
                 });
                 if (!ok) {
                   return { behavior: 'deny' as const, message: `Goal drift: opening ${url.slice(0, 200)} was not approved` };
