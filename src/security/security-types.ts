@@ -23,7 +23,9 @@ export type AuditEntryEventType =
   | 'integrity_check'
   | 'budget_exceeded'
   | 'dry_run'
-  | 'goal_drift';
+  | 'goal_drift'
+  // #233: an always_flag action ran under a per-job grant (carries the grant id)
+  | 'grant_applied';
 
 export interface AuditEntry {
   entryId: string;
