@@ -126,6 +126,16 @@ describe('#315 a failed task says why', () => {
   it('gives the first line only, capped', () => {
     expect(describeError(new Error('No provider available: ollama circuit open\n    at stack'))).toBe('No provider available: ollama circuit open');
     expect(describeError(new TypeError('x is undefined'))).toBe('TypeError: x is undefined');
-    expect(describeError('y'.repeat(300)).length).toBe(201);
+    expect(describeError('word '.repeat(60)).length).toBe(201);
+  });
+
+  it('redacts secrets before the line can reach a shared channel', () => {
+    const key = 'sk-ant-api03-' + 'A1b2C3d4E5f6G7h8'.repeat(4);
+    const out = describeError(new Error(`401 Invalid API key ${key}`));
+    expect(out).toBe('401 Invalid API key [REDACTED:api_key]');
+    expect(describeError(new Error('fetch https://x.io/v1?token=abc123secret&q=1 failed'))).toBe('fetch https://x.io/v1?token=[REDACTED]&q=1 failed');
+    expect(describeError(new Error('sent Authorization: Bearer eyJhbGciOi.zzzzzz'))).not.toContain('eyJhbGciOi');
+    // A key straddling the 200-character cap must not leak its first half.
+    expect(describeError(new Error('word '.repeat(38) + key))).not.toContain('sk-ant-api03');
   });
 });

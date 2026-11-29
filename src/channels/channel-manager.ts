@@ -17,6 +17,7 @@ import { QuarantineProcessor } from './quarantine-processor.js';
 import { ChannelAuditLog } from './channel-audit-log.js';
 import type { ChannelApprovalBridge } from './channel-approval-bridge.js';
 import { createLogger } from '../utils/logger.js';
+import { LeakDetector } from '../security/leak-detector.js';
 import type { CapabilitySet } from '../types/channel.js';
 import {
   ConversationHistory,
@@ -367,6 +368,23 @@ export function channelReadCommandsAllowed(capability: CapabilitySet): boolean {
  */
 export function describeError(err: unknown): string {
   const raw = err instanceof Error ? `${err.name === 'Error' ? '' : `${err.name}: `}${err.message}` : String(err);
-  const line = raw.split('\n')[0]!.trim() || 'unknown error';
+  const first = raw.split('\n')[0]!.trim() || 'unknown error';
+  // #315 review: the reply can land in a shared channel, and provider errors
+  // echo keys ("Invalid API key sk-…"), URL tokens and auth headers. Redact
+  // before capping so a key cut by the cap can't leak its first half.
+  const line = redactErrorLine(first);
   return line.length > 200 ? `${line.slice(0, 200)}…` : line;
+}
+
+const errorLeakDetector = new LeakDetector();
+
+function redactErrorLine(line: string): string {
+  // LeakDetector has no pattern for these shapes, and its sk- rule stops at
+  // the first hyphen, so Anthropic keys (sk-ant-api03-…) slip past it. Run
+  // these first so its base64 rule doesn't leave a key's prefix behind.
+  const pre = line
+    .replace(/\bsk-[A-Za-z0-9]+-[A-Za-z0-9_-]{16,}/g, '[REDACTED:api_key]')
+    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]')
+    .replace(/([?&](?:token|key|api_key|apikey|access_token|secret|sig|signature|password)=)[^&\s#]+/gi, '$1[REDACTED]');
+  return errorLeakDetector.redact(pre);
 }
