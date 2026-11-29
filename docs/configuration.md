@@ -401,6 +401,21 @@ name classifies as none of these (such as `manage_event`) is classified by its
 `manage_event` with `action = "delete"` asks; the argument can only make a call
 stricter.
 
+### `[browser]`
+
+Zora's own browser (#298). Guide: `docs/advanced/browser.md`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | boolean | `true` | Offer the `browser_*` tools. The browser itself starts only when one is called and closes when idle. |
+| `headless` | boolean | `true` | Run without a window. `zora-agent browser login` always shows one. |
+| `channel` | string | `"chrome"` | Playwright channel. `"chrome"` uses the installed Google Chrome; `""` uses Playwright's Chromium (`npx playwright install chromium`). Either way a separate profile is used, never your everyday Chrome profile. |
+| `executable_path` | string | `""` | A Chromium-family binary to use instead; wins over `channel`. Env: `ZORA_BROWSER_EXECUTABLE`. |
+| `profile_dir` | string | `"~/.zora/browser/profile"` | Zora's cookies and sign-ins. |
+| `blocked_domains` | string[] | `[]` | Domains never visited; `"example.com"` also covers its subdomains. |
+| `allow_private_hosts` | string[] | `[]` | Local or private-network hosts the browser may open (it refuses localhost, LAN, link-local and `.local` names otherwise). |
+| `idle_close_minutes` | number | `10` | Close the browser after this long unused. |
+
 ---
 
 ## Secrets in config
@@ -471,7 +486,7 @@ The policy file controls what the agent is allowed to do. It is enforced by the 
 | `reversible` | string[] | `[]` | Action categories considered reversible (informational). |
 | `irreversible` | string[] | `[]` | Action categories considered irreversible (informational). |
 | `always_flag` | string[] | `[]` | Action categories that always require human approval. Use `"*"` to flag everything. |
-| `human_only` | string[] | `["credential_change", "money_movement"]` | Action kinds Zora never performs, even with approval; it tells you what to do yourself instead. Credential changes include connector tools like `change_password` or `rotate_api_key` and shell `passwd`. Money movement means transfers, wires, withdrawals, payouts and trades. Payments are not on the list: they ask (`payment`, score 90). See `docs/adr/ADR-009-human-only-actions.md`. |
+| `human_only` | string[] | `["credential_change", "money_movement", "credential_entry"]` | Action kinds Zora never performs, even with approval; it tells you what to do yourself instead. Credential changes include connector tools like `change_password` or `rotate_api_key` and shell `passwd`. Money movement means transfers, wires, withdrawals, payouts and trades. Credential entry is Zora's browser typing into a password or one-time-code field (#298); sign the browser in yourself with `zora-agent browser login`. Payments are not on the list: they ask (`payment`, score 90). See `docs/adr/ADR-009-human-only-actions.md`. |
 
 **Action categories** (auto-classified by the PolicyEngine):
 

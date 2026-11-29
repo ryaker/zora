@@ -35,6 +35,7 @@ src/
                   # IntegrityGuardian, SecretsManager, LeakDetector, prompt defense, shell validator
   hooks/          # ToolHookRunner, built-in tool hooks, SDK PreToolUse/PostToolUse bridge
   tools/          # Zora-defined tools + buildZoraMcpServer (the one tool-registration path)
+                  # browser/: policy-gated Chromium, clicks classified per element (#298)
   memory/         # MemoryManager tiers, StructuredMemory, extraction/validation pipelines,
                   # ContextCompressor, salience scoring, observer + reflector workers, plan cache
   channels/       # ChannelManager pipeline, policy gate, capability resolver, quarantine,
@@ -182,7 +183,8 @@ in `docs/reviews/2026-08-code-review.md`.
 | Config + policy reference | `docs/configuration.md` |
 | Writing a provider | `docs/provider-guide.md` |
 | Runtime safety layer | `docs/advanced/security-runtime.md` |
-| Architecture decisions | `docs/adr/ADR-001`–`ADR-009` |
+| Zora's browser (what asks, network rules, computer use) | `docs/advanced/browser.md` |
+| Architecture decisions | `docs/adr/ADR-001`–`ADR-010` (two files share 009) |
 | Architecture (TOGAF, ontologies) | `docs/architecture/` |
 | Signal channel setup | `docs/SIGNAL_CHANNEL_SETUP.md` |
 | Connectors (Gmail, Drive, Calendar) | `docs/connectors/google-workspace.md` |
