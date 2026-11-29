@@ -107,7 +107,7 @@ import { SignalIntakeAdapter } from '../channels/signal/signal-intake-adapter.js
 import { SignalResponseGateway } from '../channels/signal/signal-response-gateway.js';
 import type { SettingsNotInEffectNotice } from '../providers/claude-provider.js';
 import { ClaudeProvider } from '../providers/claude-provider.js';
-import { buildRuntimeFacts, withRuntimeFacts, zoraBuild } from './runtime-facts.js';
+import { buildRuntimeFacts, reportedModel, withRuntimeFacts, zoraBuild } from './runtime-facts.js';
 
 const log = createLogger('orchestrator');
 
@@ -1672,11 +1672,7 @@ export class Orchestrator {
       now: new Date(),
       providerName: provider.name,
       providerType: providerCfg?.type,
-      // The OpenAI-compatible provider sends a non-provider-name modelPreference
-      // as the request model; report that, not the configured one.
-      model: providerCfg?.type === 'openai' && taskContext.modelPreference && taskContext.modelPreference !== provider.name
-        ? taskContext.modelPreference
-        : providerCfg?.model,
+      model: reportedModel(provider.name, providerCfg?.type, providerCfg?.model, taskContext.modelPreference),
       build: zoraBuild(),
     }));
 

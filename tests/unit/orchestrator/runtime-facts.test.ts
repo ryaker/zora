@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { buildRuntimeFacts, readZoraBuild, withRuntimeFacts, defaultModelFor } from '../../../src/orchestrator/runtime-facts.js';
+import { buildRuntimeFacts, readZoraBuild, withRuntimeFacts, defaultModelFor, reportedModel } from '../../../src/orchestrator/runtime-facts.js';
 import { DEFAULT_OLLAMA_MODEL } from '../../../src/providers/model-defaults.js';
 
 const SHA = '4a45bbb40e8a2ecd30e7c24af350035316967f0b';
@@ -39,6 +39,13 @@ describe('runtime facts', () => {
     expect(facts).toContain('version unknown');
     expect(facts).toContain('commit unknown');
     expect(defaultModelFor('echo')).toBeUndefined();
+  });
+
+  it('reports the model an OpenAI-compatible provider actually requests', () => {
+    expect(reportedModel('openai', 'openai', 'm1', 'm2')).toBe('m2');
+    expect(reportedModel('openai', 'openai', 'm1', 'openai')).toBe('m1'); // a provider name, not a model
+    expect(reportedModel('openai', 'openai', 'm1', undefined)).toBe('m1');
+    expect(reportedModel('ollama', 'ollama', 'glm', 'm2')).toBe('glm'); // only openai honours it
   });
 
   it('replaces the block on a failover hop instead of stacking a second one', () => {

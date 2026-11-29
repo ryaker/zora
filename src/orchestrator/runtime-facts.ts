@@ -42,6 +42,22 @@ export function defaultModelFor(type: string | undefined): string | undefined {
 }
 
 /**
+ * The model the answering provider will actually request. The OpenAI-compatible
+ * provider sends a `modelPreference` that is not a provider name as the request
+ * model (openai-provider.ts); every other provider uses its configured model.
+ * Undefined means "the provider type's default" (see defaultModelFor).
+ */
+export function reportedModel(
+  providerName: string,
+  providerType: string | undefined,
+  configuredModel: string | undefined,
+  modelPreference: string | undefined,
+): string | undefined {
+  if (providerType === 'openai' && modelPreference && modelPreference !== providerName) return modelPreference;
+  return configuredModel;
+}
+
+/**
  * Version from package.json and commit from .git, read once by the daemon.
  * `root` is the install root; by default the directory two levels above this
  * file, which is the repo root for both `src/orchestrator/` and `dist/orchestrator/`.
