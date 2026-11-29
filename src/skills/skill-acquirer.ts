@@ -43,6 +43,87 @@ export type VettedLockData = Record<string, VettedSkillEntry>;
  * ~/.zora/skills/vetted.lock.json. Separate from skills.lock.json (which maps
  * synthesized skill slugs to a SKILL.md hash) so neither format changes.
  */
+// ─── Cross-process lock ──────────────────────────────────────────────────────
+
+interface LockOwner { pid: number; host: string; token: string }
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: it exists but belongs to someone else, so it is alive.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function readOwner(file: string): Promise<LockOwner | null> {
+  try {
+    const o = JSON.parse(await fs.readFile(file, 'utf-8')) as Partial<LockOwner>;
+    return typeof o.pid === 'number' && typeof o.host === 'string' && typeof o.token === 'string' ? (o as LockOwner) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * #297 review: a lock that is never taken from a live holder.
+ *
+ * The lock is a file created with link(), which is atomic and create-only, so
+ * it never exists without its owner record. A waiter reclaims it only when the
+ * owner is a dead process on this host (never by age, so a slow holder keeps
+ * it). Ordinary waiters only ever create; removal happens only under a
+ * second create-only reclaim lock, after re-reading that the lock still
+ * belongs to the same dead owner. A lock
+ * from another host, or one this process cannot read, is never reclaimed: the
+ * wait times out and names the file to remove.
+ */
+export async function acquireFileLock(lockFile: string, timeoutMs = 15_000): Promise<() => Promise<void>> {
+  await fs.mkdir(path.dirname(lockFile), { recursive: true });
+  const me: LockOwner = { pid: process.pid, host: os.hostname(), token: crypto.randomUUID() };
+  const tmp = `${lockFile}.${me.token}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(me), 'utf-8');
+  const deadline = Date.now() + timeoutMs;
+  try {
+    for (;;) {
+      try {
+        await fs.link(tmp, lockFile);
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+      const owner = await readOwner(lockFile);
+      if (owner && owner.host === me.host && !processAlive(owner.pid)) {
+        // Reclaim only while holding the reclaim lock, and only if the lock
+        // still belongs to that same dead owner, so a reclaimer can never
+        // remove a lock that a live process took a moment ago.
+        const guard = `${lockFile}.reclaim`;
+        if (await fs.link(tmp, guard).then(() => true, () => false)) {
+          try {
+            if ((await readOwner(lockFile))?.token === owner.token) await fs.rm(lockFile, { force: true });
+          } finally {
+            await fs.rm(guard, { force: true });
+          }
+          continue;
+        }
+        // A reclaimer that died mid-reclaim (a window of a few syscalls).
+        const g = await readOwner(guard);
+        if (g && g.host === me.host && !processAlive(g.pid)) await fs.rm(guard, { force: true });
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ${lockFile}` + (owner ? ` (held by pid ${owner.pid} on ${owner.host})` : '') + '; remove it if no Zora process holds it');
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+  return async () => {
+    // Remove only our own lock, never one that replaced it.
+    if ((await readOwner(lockFile))?.token === me.token) await fs.rm(lockFile, { force: true });
+  };
+}
+
 /** The only tree-hash format hashSkillTree() emits; anything else in the lock is corruption (#297). */
 const TREE_HASH_RE = /^v1:[0-9a-f]{64}$/;
 
@@ -89,36 +170,17 @@ export class VettedSkillsLock {
 
   /**
    * Run `fn` holding both an in-process queue and a cross-process lock
-   * directory (mkdir is atomic), so a daemon and a CLI run cannot interleave
+   * file (acquireFileLock), so a daemon and a CLI run cannot interleave
    * read-modify-write cycles or install the same name at once.
    */
   async exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const prev = VettedSkillsLock._queues.get(this.path) ?? Promise.resolve();
     const run = prev.then(async () => {
-      const lockDir = `${this.path}.lck`;
-      await fs.mkdir(path.dirname(this.path), { recursive: true });
-      const deadline = Date.now() + 15_000;
-      for (;;) {
-        try {
-          await fs.mkdir(lockDir);
-          break;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-          // A holder that died leaves the directory behind; 60s is far longer
-          // than any install's critical section (a local copy and a write).
-          const st = await fs.stat(lockDir).catch(() => null);
-          if (st && Date.now() - st.mtimeMs > 60_000) {
-            await fs.rm(lockDir, { recursive: true, force: true });
-            continue;
-          }
-          if (Date.now() > deadline) throw new Error('Timed out waiting for the vetted skills lock');
-          await new Promise((r) => setTimeout(r, 50));
-        }
-      }
+      const release = await acquireFileLock(`${this.path}.lck`);
       try {
         return await fn();
       } finally {
-        await fs.rm(lockDir, { recursive: true, force: true });
+        await release();
       }
     });
     VettedSkillsLock._queues.set(this.path, run.catch(() => {}));

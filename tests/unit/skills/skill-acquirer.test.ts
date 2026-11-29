@@ -146,3 +146,52 @@ describe('tree-hash checks fail closed (#297 review)', () => {
     expect(v).toMatchObject({ ok: false, reason: expect.stringMatching(/could not be hashed/) });
   });
 });
+
+describe('cross-process lock recovery (#297 review)', () => {
+  async function deadPid(): Promise<number> {
+    const { spawn } = await import('node:child_process');
+    const child = spawn(process.execPath, ['-e', '0']);
+    await new Promise((r) => child.on('exit', r));
+    return child.pid!;
+  }
+
+  it('never takes the lock from a live holder, however old', async () => {
+    const { acquireFileLock } = await import('../../../src/skills/skill-acquirer.js');
+    const file = path.join(tmp, 'x.lck');
+    const release = await acquireFileLock(file);
+    const old = new Date(Date.now() - 3_600_000);
+    await fs.utimes(file, old, old);
+    await expect(acquireFileLock(file, 300)).rejects.toThrow(/Timed out/);
+    await release();
+    await (await acquireFileLock(file, 300))();
+  });
+
+  it('lets exactly one of several competing waiters reclaim a dead holder', async () => {
+    const { acquireFileLock } = await import('../../../src/skills/skill-acquirer.js');
+    const file = path.join(tmp, 'y.lck');
+    await fs.writeFile(file, JSON.stringify({ pid: await deadPid(), host: os.hostname(), token: 'dead' }));
+    let inside = 0;
+    let maxInside = 0;
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      const release = await acquireFileLock(file, 5_000);
+      inside++;
+      maxInside = Math.max(maxInside, inside);
+      await new Promise((r) => setTimeout(r, 20));
+      inside--;
+      await release();
+    }));
+    expect(maxInside).toBe(1);
+    await expect(fs.access(file)).rejects.toThrow();
+  });
+
+  it('does not serialise vetting: different skill names install concurrently', async () => {
+    const two = { ...GOOD, 'other/SKILL.md': '---\nname: other\ndescription: x\n---\nOther.\n' };
+    const [a, b] = await Promise.all([
+      acquireSkill('github:o/r/notes', opts(github(two))),
+      acquireSkill('github:o/r/other', opts(github(two))),
+    ]);
+    expect([a.installed, b.installed]).toEqual([true, true]);
+    const lock = new VettedSkillsLock(zoraHome);
+    expect(Object.keys(await lock.load()).sort()).toEqual(['notes', 'other']);
+  });
+});
