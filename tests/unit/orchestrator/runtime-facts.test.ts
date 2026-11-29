@@ -50,6 +50,27 @@ describe('runtime facts', () => {
     expect(b.startsWith('You are Zora.')).toBe(true);
   });
 
+  it('leaves an earlier marker in SOUL or memory, and everything after it, alone', () => {
+    const prompt = 'SOUL mentions [RUNTIME FACTS] here.\n\n[SECURITY] rules\n\nmemory';
+    const a = withRuntimeFacts(prompt, buildRuntimeFacts({ now: new Date(), providerName: 'ollama', build: {} }));
+    const b = withRuntimeFacts(a, buildRuntimeFacts({ now: new Date(), providerName: 'claude', build: {} }));
+    expect(b.startsWith(prompt)).toBe(true);
+    expect(b).toContain('provider "claude"');
+    expect(b).not.toContain('provider "ollama"');
+  });
+
+  it('reads a linked worktree through its .git pointer and commondir', () => {
+    const main = install('ref: refs/heads/main\n', { 'refs/heads/feature': `${SHA}\n` });
+    const wtGit = path.join(main, '.git', 'worktrees', 'wt');
+    mkdirSync(wtGit, { recursive: true });
+    writeFileSync(path.join(wtGit, 'HEAD'), 'ref: refs/heads/feature\n');
+    writeFileSync(path.join(wtGit, 'commondir'), '../..\n');
+    const wt = mkdtempSync(path.join(tmpdir(), 'zora-wt-'));
+    writeFileSync(path.join(wt, 'package.json'), JSON.stringify({ version: '0.12.0' }));
+    writeFileSync(path.join(wt, '.git'), `gitdir: ${wtGit}\n`);
+    expect(readZoraBuild(wt)).toEqual({ version: '0.12.0', commit: '4a45bbb', branch: 'feature' });
+  });
+
   it('reads version and commit from a checkout: branch ref, packed ref, detached head', () => {
     expect(readZoraBuild(install('ref: refs/heads/main\n', { 'refs/heads/main': `${SHA}\n` })))
       .toEqual({ version: '0.12.0', commit: '4a45bbb', branch: 'main' });

@@ -1672,7 +1672,11 @@ export class Orchestrator {
       now: new Date(),
       providerName: provider.name,
       providerType: providerCfg?.type,
-      model: providerCfg?.model,
+      // The OpenAI-compatible provider sends a non-provider-name modelPreference
+      // as the request model; report that, not the configured one.
+      model: providerCfg?.type === 'openai' && taskContext.modelPreference && taskContext.modelPreference !== provider.name
+        ? taskContext.modelPreference
+        : providerCfg?.model,
       build: zoraBuild(),
     }));
 

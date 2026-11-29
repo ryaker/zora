@@ -55,7 +55,16 @@ export function readZoraBuild(root?: string): ZoraBuild {
     if (typeof pkg.version === 'string') build.version = pkg.version;
   } catch { /* not a package root */ }
   try {
-    const gitDir = path.join(dir, '.git');
+    // A linked worktree has a `.git` file pointing at its git dir, whose
+    // `commondir` holds the shared refs.
+    let gitDir = path.join(dir, '.git');
+    let refsDir = gitDir;
+    const pointer = /^gitdir:\s*(.+)$/m.exec(readFileOrEmpty(gitDir))?.[1]?.trim();
+    if (pointer) {
+      gitDir = path.resolve(dir, pointer);
+      const common = readFileOrEmpty(path.join(gitDir, 'commondir')).trim();
+      refsDir = common ? path.resolve(gitDir, common) : gitDir;
+    }
     const head = readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
     const ref = /^ref:\s*(refs\/\S+)$/.exec(head)?.[1];
     let sha: string | undefined;
@@ -64,15 +73,20 @@ export function readZoraBuild(root?: string): ZoraBuild {
     } else {
       build.branch = ref.replace(/^refs\/heads\//, '');
       try {
-        sha = readFileSync(path.join(gitDir, ref), 'utf8').trim();
+        sha = readFileSync(path.join(refsDir, ref), 'utf8').trim();
       } catch {
-        const packed = readFileSync(path.join(gitDir, 'packed-refs'), 'utf8');
+        const packed = readFileSync(path.join(refsDir, 'packed-refs'), 'utf8');
         sha = packed.split('\n').find(l => l.endsWith(` ${ref}`))?.split(' ')[0];
       }
     }
     if (sha && /^[0-9a-f]{40}$/i.test(sha)) build.commit = sha.slice(0, 7);
   } catch { /* not a git checkout (npm install) */ }
   return build;
+}
+
+/** Contents of a regular file, or '' (missing, or a directory). */
+function readFileOrEmpty(p: string): string {
+  try { return readFileSync(p, 'utf8'); } catch { return ''; }
 }
 
 let cachedBuild: ZoraBuild | undefined;
@@ -116,10 +130,11 @@ export function buildRuntimeFacts(i: RuntimeFactsInput): string {
 
 /** Puts `facts` at the end of `systemPrompt`, replacing any earlier runtime block. */
 export function withRuntimeFacts(systemPrompt: string, facts: string): string {
-  const s = systemPrompt.indexOf(START);
-  const e = systemPrompt.indexOf(END);
-  const base = s >= 0 && e > s
-    ? (systemPrompt.slice(0, s) + systemPrompt.slice(e + END.length)).trimEnd()
-    : systemPrompt;
+  // Only the block this module appended counts: the last START, closed by an
+  // END that ends the prompt. A marker that happens to appear earlier (in
+  // SOUL.md or memory) is left alone, along with everything around it.
+  const s = systemPrompt.lastIndexOf(START);
+  const ours = s >= 0 && systemPrompt.trimEnd().endsWith(END) && systemPrompt.indexOf(END, s) >= 0;
+  const base = ours ? systemPrompt.slice(0, s).trimEnd() : systemPrompt;
   return base ? `${base}\n\n${facts}` : facts;
 }
