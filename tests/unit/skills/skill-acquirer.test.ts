@@ -131,3 +131,18 @@ describe('vetted lock fails closed (#297 review)', () => {
     expect(await new VettedSkillsLock(zoraHome).get('notes')).toEqual(before);
   });
 });
+
+describe('tree-hash checks fail closed (#297 review)', () => {
+  it('treats a lock entry with a malformed treeHash as corruption', async () => {
+    const lock = new VettedSkillsLock(zoraHome);
+    await fs.mkdir(path.dirname(lock.path), { recursive: true });
+    await fs.writeFile(lock.path, JSON.stringify({ notes: { treeHash: 'unreadable', origin: 'o', source: 's' } }));
+    expect((await verifyVettedSkill('notes', tmp, lock)).ok).toBe(false);
+  });
+
+  it('refuses a vetted skill whose files cannot be hashed', async () => {
+    await acquireSkill('github:o/r/notes', opts(github(GOOD)));
+    const v = await verifyVettedSkill('notes', path.join(tmp, 'does-not-exist'), new VettedSkillsLock(zoraHome));
+    expect(v).toMatchObject({ ok: false, reason: expect.stringMatching(/could not be hashed/) });
+  });
+});

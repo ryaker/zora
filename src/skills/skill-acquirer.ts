@@ -43,6 +43,9 @@ export type VettedLockData = Record<string, VettedSkillEntry>;
  * ~/.zora/skills/vetted.lock.json. Separate from skills.lock.json (which maps
  * synthesized skill slugs to a SKILL.md hash) so neither format changes.
  */
+/** The only tree-hash format hashSkillTree() emits; anything else in the lock is corruption (#297). */
+const TREE_HASH_RE = /^v1:[0-9a-f]{64}$/;
+
 export class VettedSkillsLock {
   readonly path: string;
   private static _queues = new Map<string, Promise<unknown>>();
@@ -73,7 +76,7 @@ export class VettedSkillsLock {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Vetted skills lock is corrupt (not an object)');
     for (const [k, v] of Object.entries(parsed)) {
       const e = v as Partial<VettedSkillEntry> | null;
-      if (!e || typeof e !== 'object' || typeof e.treeHash !== 'string' || typeof e.origin !== 'string' || typeof e.source !== 'string') {
+      if (!e || typeof e !== 'object' || typeof e.treeHash !== 'string' || !TREE_HASH_RE.test(e.treeHash) || typeof e.origin !== 'string' || typeof e.source !== 'string') {
         throw new Error(`Vetted skills lock is corrupt (entry "${k}")`);
       }
     }
@@ -162,7 +165,14 @@ export async function verifyVettedSkill(
     return { ok: false, reason: `${(err as Error).message}; refusing to load skills until it is repaired` };
   }
   if (!entry) return { ok: true, vetted: false };
-  const now = await hashSkillTree(skillDir).catch(() => 'unreadable');
+  // #297 review: a hashing failure is its own refusal, never a sentinel string
+  // that a crafted lock entry could equal.
+  let now: string;
+  try {
+    now = await hashSkillTree(skillDir);
+  } catch (err) {
+    return { ok: false, reason: `Skill "${name}" could not be hashed for its integrity check: ${(err as Error).message}` };
+  }
   if (now !== entry.treeHash) {
     return { ok: false, reason: `Skill "${name}" changed after it was vetted (installed from ${entry.source}). Reinstall it with install_skill to re-vet.` };
   }
