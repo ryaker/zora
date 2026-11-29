@@ -21,7 +21,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
-import { extractSkillArchive, safeEntryPath } from './skill-archive.js';
+import { extractSkillArchive, readEntryBounded, safeEntryPath, DEFAULT_EXTRACT_LIMITS } from './skill-archive.js';
 
 export type SkillSource =
   | { kind: 'github'; owner: string; repo: string; path: string; ref: string }
@@ -91,6 +91,41 @@ function github(owner: string, repo: string, p: string, ref: string): SkillSourc
   return { kind: 'github', owner, repo, path: cleanPath, ref };
 }
 
+/**
+ * fetch with redirects followed by hand, so every hop is checked: https only,
+ * no credentials in the URL. `redirect: 'follow'` would let an https source
+ * hand us an http response (#297 review).
+ */
+async function fetchHttps(doFetch: typeof fetch, url: string, init: RequestInit, maxHops = 5): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const u = new URL(current);
+    if (u.protocol !== 'https:') throw new Error(`Refusing non-https download: ${u.protocol}//${u.host}`);
+    if (u.username || u.password) throw new Error('Refusing a download URL with credentials');
+    const res = await doFetch(current, { ...init, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+      current = new URL(res.headers.get('location')!, current).toString();
+      // Never forward the GitHub token to whatever host the redirect names.
+      if (new URL(current).host !== u.host && init.headers) {
+        const h = { ...(init.headers as Record<string, string>) };
+        delete h['Authorization'];
+        init = { ...init, headers: h };
+      }
+      continue;
+    }
+    return res;
+  }
+  throw new Error('Too many redirects');
+}
+
+/** The URL as recorded in the lock and logs: no query or fragment (signed URLs carry credentials there). */
+export function displayUrl(url: string): string {
+  const u = new URL(url);
+  u.search = '';
+  u.hash = '';
+  return u.toString();
+}
+
 /** Read a response body with a hard byte cap (Content-Length can lie or be absent). */
 async function readCapped(res: Response, max: number): Promise<Buffer> {
   const declared = Number(res.headers.get('content-length') ?? '0');
@@ -146,7 +181,7 @@ export async function fetchSkill(source: SkillSource, opts: FetchOptions = {}): 
 
   try {
     if (source.kind === 'archive') {
-      const res = await doFetch(source.url, { redirect: 'follow', signal: AbortSignal.timeout(timeout) });
+      const res = await fetchHttps(doFetch, source.url, { signal: AbortSignal.timeout(timeout) });
       if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
       const buf = await readCapped(res, max);
       const zip = new AdmZip(buf);
@@ -159,7 +194,7 @@ export async function fetchSkill(source: SkillSource, opts: FetchOptions = {}): 
       const dirName = top[0]!;
       const dir = path.join(staging, dirName);
       await extractSkillArchive(buf, dir, { prefix: dirName });
-      return { dir, dirName, pinnedSource: source.url, cleanup };
+      return { dir, dirName, pinnedSource: displayUrl(source.url), cleanup };
     }
 
     const headers: Record<string, string> = { 'User-Agent': 'zora-agent', 'X-GitHub-Api-Version': '2022-11-28' };
@@ -167,7 +202,7 @@ export async function fetchSkill(source: SkillSource, opts: FetchOptions = {}): 
     const api = `https://api.github.com/repos/${source.owner}/${source.repo}`;
 
     // 1. Pin: resolve the ref to a full commit SHA.
-    const shaRes = await doFetch(`${api}/commits/${encodeURIComponent(source.ref)}`, {
+    const shaRes = await fetchHttps(doFetch, `${api}/commits/${encodeURIComponent(source.ref)}`, {
       headers: { ...headers, Accept: 'application/vnd.github.sha' },
       signal: AbortSignal.timeout(timeout),
     });
@@ -176,9 +211,8 @@ export async function fetchSkill(source: SkillSource, opts: FetchOptions = {}): 
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('GitHub did not return a commit SHA');
 
     // 2. Download the archive at that exact commit.
-    const zipRes = await doFetch(`${api}/zipball/${commit}`, {
+    const zipRes = await fetchHttps(doFetch, `${api}/zipball/${commit}`, {
       headers: { ...headers, Accept: 'application/vnd.github+json' },
-      redirect: 'follow',
       signal: AbortSignal.timeout(timeout),
     });
     if (!zipRes.ok) throw new Error(`Download failed: HTTP ${zipRes.status}`);
@@ -210,7 +244,9 @@ export async function fetchSkill(source: SkillSource, opts: FetchOptions = {}): 
     // SKILL.md declares (the acquirer still checks that name's format).
     let dirName = selected ? selected.split('/').pop()! : source.repo;
     if (!selected) {
-      const md = zip.getEntry(root + 'SKILL.md')?.getData().toString('utf-8') ?? '';
+      const entry = zip.getEntry(root + 'SKILL.md');
+      // Same bounded inflate as extraction: no unbounded read before the caps apply.
+      const md = entry ? readEntryBounded(entry, DEFAULT_EXTRACT_LIMITS.maxFileBytes).toString('utf-8') : '';
       const declared = /^---\n[\s\S]*?^name:\s*([A-Za-z0-9_-]+)\s*$/m.exec(md)?.[1];
       if (declared) dirName = declared;
     }

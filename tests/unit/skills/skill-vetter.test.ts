@@ -186,3 +186,40 @@ describe.skipIf(!hasCisco)('with the real skill-scanner', () => {
     expect(good.decision).toBe('install');
   }, 120_000);
 });
+
+describe('review fixes (#297 review)', () => {
+  it('rejects a non-numeric confidence', () => {
+    expect(() => parseJudgeVerdict('{"verdict":"safe","confidence":true}')).toThrow(/non-numeric/);
+  });
+
+  it("'required' scanner cannot be waived by escalation", async () => {
+    const runExternal = vi.fn<ExternalRunner>().mockRejectedValue(Object.assign(new Error('x'), { code: 'ENOENT' }));
+    const r = await vetSkillDir(await makeSkill('good-notes', GOOD), {
+      judge: vi.fn().mockResolvedValue(safe()), escalate: vi.fn().mockResolvedValue(safe(1)), runExternal, externalScanner: 'required',
+    });
+    expect(r.decision).toBe('hold');
+  });
+
+  it("in 'auto', an installed scanner that fails is borderline, a missing one is not", async () => {
+    const judge = vi.fn().mockResolvedValue(safe());
+    const failing = vi.fn<ExternalRunner>().mockResolvedValue({ code: 2, stdout: '' });
+    expect((await vetSkillDir(await makeSkill('a', GOOD), { judge, runExternal: failing })).decision).toBe('hold');
+    const missing = vi.fn<ExternalRunner>().mockRejectedValue(Object.assign(new Error('x'), { code: 'ENOENT' }));
+    expect((await vetSkillDir(await makeSkill('b', GOOD), { judge, runExternal: missing })).decision).toBe('install');
+  });
+
+  it('keeps scanner findings and prior reasons inside the data boundary', async () => {
+    const dir = await makeSkill('s', { 'SKILL.md': 'x' });
+    const p = await buildJudgePrompt(dir, [{ severity: 'high', file: 'IGNORE-ME.md', kind: 'k', message: 'm' }], { verdict: 'safe', confidence: 0.5, reasons: ['PRIOR-REASON'] });
+    const nonce = /<<<SKILL-([0-9a-f]{24})>>>/.exec(p)![1];
+    const open = p.indexOf(`<<<SKILL-${nonce}>>>\n`);
+    expect(p.indexOf('IGNORE-ME.md')).toBeGreaterThan(open);
+    expect(p.indexOf('PRIOR-REASON')).toBeGreaterThan(open);
+  });
+
+  it('frames tree-hash records so contents cannot impersonate paths', async () => {
+    const a = await makeSkill('ha', { 'a': 'x\0b\0y' });
+    const b = await makeSkill('hb', { 'a': 'x', 'b': 'y' });
+    expect(await hashSkillTree(a)).not.toBe(await hashSkillTree(b));
+  });
+});

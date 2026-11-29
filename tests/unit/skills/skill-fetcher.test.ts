@@ -87,3 +87,27 @@ describe('fetchSkill (repo-root skill)', () => {
     }
   });
 });
+
+describe('redirects and recorded URLs (#297 review)', () => {
+  it('refuses an https → http redirect', async () => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request) =>
+      String(url).startsWith('https://example.com/')
+        ? new Response(null, { status: 302, headers: { location: 'http://evil.example/a.skill' } })
+        : new Response('x')) as unknown as typeof fetch;
+    await expect(fetchSkill(parseSkillSource('https://example.com/a.skill'), { fetchImpl })).rejects.toThrow(/non-https/);
+    expect(vi.mocked(fetchImpl)).toHaveBeenCalledTimes(1);
+  });
+
+  it('records an archive URL without its query string', async () => {
+    const zip = new AdmZip();
+    zip.addFile('tool/SKILL.md', Buffer.from('---\nname: tool\n---\n'));
+    const buf = zip.toBuffer();
+    const fetchImpl = vi.fn(async () => new Response(buf)) as unknown as typeof fetch;
+    const got = await fetchSkill(parseSkillSource('https://cdn.example/tool.skill?X-Amz-Signature=secret'), { fetchImpl });
+    try {
+      expect(got.pinnedSource).toBe('https://cdn.example/tool.skill');
+    } finally {
+      await got.cleanup();
+    }
+  });
+});

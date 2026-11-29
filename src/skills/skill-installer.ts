@@ -169,23 +169,33 @@ export async function installSkill(
 }
 
 /**
- * Copy a staged skill directory into `targetBase/dirName` atomically: copy to
- * a hidden staging sibling, then rename over the old one, so a valid version
- * (old or new) always exists if something fails mid-copy. Shared with the
- * vetted install path (#297).
+ * Copy a staged skill directory into `targetBase/dirName`: copy to a hidden
+ * staging sibling first, then swap it in, keeping the previous version as a
+ * backup until the swap succeeds. Shared with the vetted install path (#297).
  */
 export async function placeSkillDir(srcDir: string, targetBase: string, dirName: string): Promise<string> {
   await fs.mkdir(targetBase, { recursive: true });
   const installPath = path.join(targetBase, dirName);
   const stagingPath = path.join(targetBase, `.${dirName}.installing`);
+  const backupPath = path.join(targetBase, `.${dirName}.previous`);
   await fs.rm(stagingPath, { recursive: true, force: true });
   await fs.cp(srcDir, stagingPath, { recursive: true });
+  const hadPrevious = await fs.stat(installPath).then(() => true, () => false);
+  if (!hadPrevious) {
+    await fs.rename(stagingPath, installPath);
+    return installPath;
+  }
+  // Replace without a window where neither version exists on failure:
+  // move the old one aside, promote the new one, restore the old on error.
+  await fs.rm(backupPath, { recursive: true, force: true });
+  await fs.rename(installPath, backupPath);
   try {
     await fs.rename(stagingPath, installPath);
-  } catch {
-    // rename fails onto a non-empty directory (and cross-device): rm + rename
-    await fs.rm(installPath, { recursive: true, force: true });
-    await fs.rename(stagingPath, installPath);
+  } catch (err) {
+    await fs.rename(backupPath, installPath).catch(() => {});
+    await fs.rm(stagingPath, { recursive: true, force: true });
+    throw err;
   }
+  await fs.rm(backupPath, { recursive: true, force: true });
   return installPath;
 }

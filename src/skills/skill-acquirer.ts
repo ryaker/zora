@@ -45,37 +45,97 @@ export type VettedLockData = Record<string, VettedSkillEntry>;
  */
 export class VettedSkillsLock {
   readonly path: string;
-  private static _queues = new Map<string, Promise<void>>();
+  private static _queues = new Map<string, Promise<unknown>>();
 
   constructor(baseDir = path.join(os.homedir(), '.zora')) {
     this.path = path.join(baseDir, 'skills', 'vetted.lock.json');
   }
 
+  /**
+   * Fail closed (#297 review): only a lock file that does not exist yet reads
+   * as empty. Unreadable, malformed or structurally wrong data throws, because
+   * "{}" would make every vetted skill look unvetted and skip its hash check.
+   */
   async load(): Promise<VettedLockData> {
+    let raw: string;
     try {
-      const parsed: unknown = JSON.parse(await fs.readFile(this.path, 'utf-8'));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as VettedLockData) : {};
-    } catch {
-      return {};
+      raw = await fs.readFile(this.path, 'utf-8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw new Error(`Vetted skills lock is unreadable: ${(err as Error).message}`);
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('Vetted skills lock is corrupt (not JSON)');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Vetted skills lock is corrupt (not an object)');
+    for (const [k, v] of Object.entries(parsed)) {
+      const e = v as Partial<VettedSkillEntry> | null;
+      if (!e || typeof e !== 'object' || typeof e.treeHash !== 'string' || typeof e.origin !== 'string' || typeof e.source !== 'string') {
+        throw new Error(`Vetted skills lock is corrupt (entry "${k}")`);
+      }
+    }
+    return parsed as VettedLockData;
   }
 
   async get(name: string): Promise<VettedSkillEntry | undefined> {
     return (await this.load())[name];
   }
 
-  async set(name: string, entry: VettedSkillEntry): Promise<void> {
+  /**
+   * Run `fn` holding both an in-process queue and a cross-process lock
+   * directory (mkdir is atomic), so a daemon and a CLI run cannot interleave
+   * read-modify-write cycles or install the same name at once.
+   */
+  async exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const prev = VettedSkillsLock._queues.get(this.path) ?? Promise.resolve();
-    const next = prev.then(async () => {
-      const data = await this.load();
-      data[name] = entry;
+    const run = prev.then(async () => {
+      const lockDir = `${this.path}.lck`;
       await fs.mkdir(path.dirname(this.path), { recursive: true });
-      const tmp = `${this.path}.${process.pid}.${crypto.randomUUID()}.tmp`;
-      await fs.writeFile(tmp, JSON.stringify(data, null, 2) + '\n', 'utf-8');
-      await fs.rename(tmp, this.path);
+      const deadline = Date.now() + 15_000;
+      for (;;) {
+        try {
+          await fs.mkdir(lockDir);
+          break;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+          // A holder that died leaves the directory behind; 60s is far longer
+          // than any install's critical section (a local copy and a write).
+          const st = await fs.stat(lockDir).catch(() => null);
+          if (st && Date.now() - st.mtimeMs > 60_000) {
+            await fs.rm(lockDir, { recursive: true, force: true });
+            continue;
+          }
+          if (Date.now() > deadline) throw new Error('Timed out waiting for the vetted skills lock');
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+      try {
+        return await fn();
+      } finally {
+        await fs.rm(lockDir, { recursive: true, force: true });
+      }
     });
-    VettedSkillsLock._queues.set(this.path, next.catch(() => {}));
-    await next;
+    VettedSkillsLock._queues.set(this.path, run.catch(() => {}));
+    return run;
+  }
+
+  /** Write a whole lock; call only inside exclusive(). */
+  async write(data: VettedLockData): Promise<void> {
+    const tmp = `${this.path}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(data, null, 2) + '\n', 'utf-8');
+    await fs.rename(tmp, this.path);
+  }
+
+  async set(name: string, entry: VettedSkillEntry | undefined): Promise<void> {
+    await this.exclusive(async () => {
+      const data = await this.load();
+      if (entry) data[name] = entry;
+      else delete data[name];
+      await this.write(data);
+    });
   }
 }
 
@@ -94,7 +154,13 @@ export async function verifyVettedSkill(
   skillDir: string,
   lock = new VettedSkillsLock(),
 ): Promise<{ ok: true; vetted: boolean } | { ok: false; reason: string }> {
-  const entry = await lock.get(name);
+  let entry: VettedSkillEntry | undefined;
+  try {
+    entry = await lock.get(name);
+  } catch (err) {
+    // A damaged lock could be hiding any entry, so nothing loads until it is fixed.
+    return { ok: false, reason: `${(err as Error).message}; refusing to load skills until it is repaired` };
+  }
   if (!entry) return { ok: true, vetted: false };
   const now = await hashSkillTree(skillDir).catch(() => 'unreadable');
   if (now !== entry.treeHash) {
@@ -148,35 +214,57 @@ export async function acquireSkill(rawSource: string, opts: AcquireOptions): Pro
 
     const base = { skillName: name, source: fetched.pinnedSource };
 
-    // Name guard: an existing skill may only be replaced by the same origin.
-    const existing = await fs.stat(path.join(skillsDir, name)).then(() => true, () => false);
-    const prior = await lock.get(name);
-    if (existing && (!prior || prior.origin !== originOf(fetched.pinnedSource))) {
-      return {
-        ...base,
-        decision: 'hold',
-        installed: false,
-        reasons: [`A skill named "${name}" is already installed${prior ? ` from ${prior.origin}` : ' (not by install_skill)'}; refusing to replace it with one from another source`],
-        report: '',
-      };
-    }
+    const origin = originOf(fetched.pinnedSource);
+    const installPathFor = path.join(skillsDir, name);
+    /** Name guard: an existing skill may only be replaced by the same origin. */
+    const guard = async (): Promise<string | null> => {
+      const existing = await fs.stat(installPathFor).then(() => true, () => false);
+      const prior = await lock.get(name);
+      return existing && (!prior || prior.origin !== origin)
+        ? `A skill named "${name}" is already installed${prior ? ` from ${prior.origin}` : ' (not by install_skill)'}; refusing to replace it with one from another source`
+        : null;
+    };
+
+    // Checked early to avoid spending a review on a skill that cannot land.
+    const early = await guard();
+    if (early) return { ...base, decision: 'hold', installed: false, reasons: [early], report: '' };
 
     const vet = await vetSkillDir(fetched.dir, opts.vet);
     const result: AcquireResult = { ...base, decision: vet.decision, installed: false, reasons: vet.reasons, report: vet.report };
     if (opts.dryRun) return result;
 
     if (vet.decision === 'install') {
-      const installPath = await placeSkillDir(fetched.dir, skillsDir, name);
-      await lock.set(name, {
-        source: fetched.pinnedSource,
-        origin: originOf(fetched.pinnedSource),
-        commit: fetched.commit,
-        treeHash: await hashSkillTree(installPath),
-        clearedBy: vet.clearedBy ?? 'checks',
-        vettedAt: new Date().toISOString(),
-        installPath,
+      // Re-check, record and place as one critical section (#297 review): the
+      // guard is repeated because vetting took time, and the lock entry is
+      // written *before* the files appear so an installed skill is never
+      // visible without its integrity record. If placement fails, the prior
+      // entry is restored (placeSkillDir keeps the old directory on failure).
+      return await lock.exclusive(async () => {
+        const late = await guard();
+        if (late) return { ...result, decision: 'hold' as const, reasons: [...result.reasons, late] };
+        const data = await lock.load();
+        const prior = data[name];
+        data[name] = {
+          source: fetched.pinnedSource,
+          origin,
+          commit: fetched.commit,
+          treeHash: await hashSkillTree(fetched.dir),
+          clearedBy: vet.clearedBy ?? 'checks',
+          vettedAt: new Date().toISOString(),
+          installPath: installPathFor,
+        };
+        await lock.write(data);
+        let installPath: string;
+        try {
+          installPath = await placeSkillDir(fetched.dir, skillsDir, name);
+        } catch (err) {
+          if (prior) data[name] = prior;
+          else delete data[name];
+          await lock.write(data);
+          throw err;
+        }
+        return { ...result, installed: true, installPath };
       });
-      return { ...result, installed: true, installPath };
     }
 
     if (vet.decision === 'hold') {

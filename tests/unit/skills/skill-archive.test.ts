@@ -75,3 +75,21 @@ describe('extractSkillArchive', () => {
     expect(st.mode & 0o111).toBe(0);
   });
 });
+
+describe('readEntryBounded (#297 review)', () => {
+  it('stops inflating at the cap even when the header claims size 0', async () => {
+    const zip = new AdmZip();
+    zip.addFile('skill/bomb.txt', Buffer.alloc(5 * 1024 * 1024, 0x61));
+    const parsed = new AdmZip(zip.toBuffer());
+    const entry = parsed.getEntries()[0]!;
+    entry.header.size = 0; // a lying header
+    const { readEntryBounded } = await import('../../../src/skills/skill-archive.js');
+    expect(() => readEntryBounded(entry, 1024)).toThrow(/too large/);
+    expect(readEntryBounded(entry, 6 * 1024 * 1024).length).toBe(5 * 1024 * 1024);
+  });
+
+  it('bounds directory depth', async () => {
+    const deep = zipWith([{ name: Array.from({ length: 12 }, (_, i) => `d${i}`).join('/') + '/f.txt' }]);
+    await expect(extractSkillArchive(deep, tmp)).rejects.toThrow(/deeper than 10/);
+  });
+});

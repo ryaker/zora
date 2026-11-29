@@ -48,7 +48,7 @@ describe('acquireSkill', () => {
     expect(await fs.readFile(path.join(skillsDir, 'notes', 'SKILL.md'), 'utf-8')).toContain('Summarise');
     const entry = await new VettedSkillsLock(zoraHome).get('notes');
     expect(entry).toMatchObject({ source: `github:o/r/notes@${SHA}`, origin: 'github:o/r/notes', commit: SHA, clearedBy: 'checks' });
-    expect(entry!.treeHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(entry!.treeHash).toMatch(/^v1:[0-9a-f]{64}$/);
   });
 
   it('refuses to load the skill once its files are tampered with', async () => {
@@ -108,5 +108,26 @@ describe('install_skill tool', () => {
     const tool = createInstallSkillTool({ acquireOptions: () => ({ vet: {} }) });
     expect(await tool.handler({ source: 'http://insecure.example/a.skill' })).toEqual({ error: expect.stringMatching(/https/) });
     expect(await tool.handler({})).toEqual({ error: expect.any(String) });
+  });
+});
+
+describe('vetted lock fails closed (#297 review)', () => {
+  it('refuses to load anything when the lock is corrupt or has a null entry', async () => {
+    const lock = new VettedSkillsLock(zoraHome);
+    await fs.mkdir(path.dirname(lock.path), { recursive: true });
+    await fs.writeFile(lock.path, '{not json');
+    expect((await verifyVettedSkill('x', tmp, lock)).ok).toBe(false);
+    await fs.writeFile(lock.path, '{"notes": null}');
+    expect((await verifyVettedSkill('notes', tmp, lock)).ok).toBe(false);
+  });
+
+  it('restores the prior lock entry when placement fails', async () => {
+    await acquireSkill('github:o/r/notes', opts(github(GOOD)));
+    const before = await new VettedSkillsLock(zoraHome).get('notes');
+    const installer = await import('../../../src/skills/skill-installer.js');
+    const spy = vi.spyOn(installer, 'placeSkillDir').mockRejectedValueOnce(new Error('disk full'));
+    await expect(acquireSkill('github:o/r/notes@v2', opts(github({ 'notes/SKILL.md': GOOD['notes/SKILL.md'] + 'v2\n' })))).rejects.toThrow(/disk full/);
+    spy.mockRestore();
+    expect(await new VettedSkillsLock(zoraHome).get('notes')).toEqual(before);
   });
 });

@@ -13,6 +13,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import AdmZip from 'adm-zip';
 
 export interface ExtractLimits {
@@ -22,13 +23,46 @@ export interface ExtractLimits {
   maxTotalBytes?: number;
   /** Max uncompressed bytes for one file. Default 2 MiB. */
   maxFileBytes?: number;
+  /** Max path depth inside the skill. Default 10. */
+  maxDepth?: number;
 }
 
 export const DEFAULT_EXTRACT_LIMITS: Required<ExtractLimits> = {
   maxFiles: 300,
   maxTotalBytes: 10 * 1024 * 1024,
   maxFileBytes: 2 * 1024 * 1024,
+  maxDepth: 10,
 };
+
+/**
+ * Inflate one entry with a hard output cap. AdmZip's getData() inflates the
+ * whole entry before anyone can look at its size, and an entry that declares
+ * size 0 gets no output limit at all, so a zip bomb would be fully allocated
+ * first. This reads the raw compressed bytes and inflates them with zlib's
+ * maxOutputLength, which aborts during inflation (#297 review).
+ */
+export function readEntryBounded(entry: AdmZip.IZipEntry, maxBytes: number): Buffer {
+  const name = entry.entryName;
+  if ((entry.header.flags & 1) !== 0) throw new Error(`Archive entry is encrypted: ${name}`);
+  const raw = entry.getCompressedData();
+  let data: Buffer;
+  if (entry.header.method === 0) {
+    data = raw;
+  } else if (entry.header.method === 8) {
+    try {
+      data = zlib.inflateRawSync(raw, { maxOutputLength: maxBytes + 1 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength|buffer/i.test(String(err))) {
+        throw new Error(`Archive file too large: ${name} (over ${maxBytes} bytes)`);
+      }
+      throw new Error(`Cannot inflate ${name}: ${(err as Error).message}`);
+    }
+  } else {
+    throw new Error(`Unsupported compression method ${entry.header.method} for ${name}`);
+  }
+  if (data.length > maxBytes) throw new Error(`Archive file too large: ${name} (${data.length} bytes)`);
+  return data;
+}
 
 /** Unix mode bits live in the top 16 bits of a zip entry's external attributes. */
 const S_IFMT = 0o170000;
@@ -75,6 +109,18 @@ export async function extractSkillArchive(
   const root = path.resolve(destDir);
   let files = 0;
   let total = 0;
+  // Directories count too (explicit and implied), so an archive cannot stay
+  // under the file cap while creating an unbounded tree.
+  const dirs = new Set<string>();
+  const maxEntries = limits.maxFiles * 2;
+
+  const noteDirs = (inner: string, isDir: boolean): void => {
+    const parts = inner.split('/');
+    if (parts.length > limits.maxDepth) throw new Error(`Archive path nests deeper than ${limits.maxDepth}: ${inner}`);
+    const upto = isDir ? parts.length : parts.length - 1;
+    for (let i = 1; i <= upto; i++) dirs.add(parts.slice(0, i).join('/'));
+    if (dirs.size + files > maxEntries) throw new Error(`Archive has more than ${maxEntries} entries`);
+  };
 
   for (const entry of zip.getEntries()) {
     const rel = safeEntryPath(entry.entryName);
@@ -92,24 +138,19 @@ export async function extractSkillArchive(
       throw new Error(`Archive entry escapes the skill directory: ${entry.entryName}`);
     }
 
+    noteDirs(inner, entry.isDirectory);
     if (entry.isDirectory) {
       await fs.mkdir(out, { recursive: true });
       continue;
     }
 
-    // Check the declared size before inflating, then the real size after:
-    // the header can lie, the inflated buffer cannot.
     if (entry.header.size > limits.maxFileBytes) {
       throw new Error(`Archive file too large: ${inner} (${entry.header.size} bytes)`);
     }
-    const data = entry.getData();
-    if (data.length > limits.maxFileBytes) {
-      throw new Error(`Archive file too large: ${inner} (${data.length} bytes)`);
-    }
-    total += data.length;
     files += 1;
     if (files > limits.maxFiles) throw new Error(`Archive has more than ${limits.maxFiles} files`);
-    if (total > limits.maxTotalBytes) throw new Error(`Archive expands past ${limits.maxTotalBytes} bytes`);
+    const data = readEntryBounded(entry, Math.min(limits.maxFileBytes, limits.maxTotalBytes - total));
+    total += data.length;
 
     await fs.mkdir(path.dirname(out), { recursive: true });
     // 0o644: nothing extracted is executable until something chooses to run it

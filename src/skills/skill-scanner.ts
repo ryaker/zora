@@ -167,8 +167,11 @@ export const SEVERITY_RANK: Record<FindingSeverity, number> = {
 
 const MAX_WALK_DEPTH = 10;
 
+/** Thrown when a tree nests past MAX_WALK_DEPTH, so nothing goes unscanned silently (#297 review). */
+class TooDeepError extends Error {}
+
 async function walkDir(dir: string, depth = 0): Promise<string[]> {
-  if (depth > MAX_WALK_DEPTH) return [];
+  if (depth > MAX_WALK_DEPTH) throw new TooDeepError(dir);
   const entries = await fs.readdir(dir, { withFileTypes: true });
   const files: string[] = [];
   for (const e of entries) {
@@ -295,8 +298,16 @@ export async function scanSkillDir(
   const threshold = options.severityThreshold ?? 'high';
   const thresholdRank = SEVERITY_RANK[threshold];
 
-  const allFiles = await walkDir(skillDir);
   const findings: ScanFinding[] = [];
+  let allFiles: string[];
+  try {
+    allFiles = await walkDir(skillDir);
+  } catch (err) {
+    if (!(err instanceof TooDeepError)) throw err;
+    // A tree we cannot fully walk is not one we can call clean.
+    allFiles = [];
+    findings.push({ severity: 'critical', file: '.', kind: 'too-deep', message: `Directory nesting exceeds ${MAX_WALK_DEPTH}; not fully scannable` });
+  }
   let scannedFiles = 0;
 
   // Detect skill name from directory
@@ -370,9 +381,14 @@ export async function scanSkillDir(
   }
 
   // Deduplicate exact duplicates
-  const unique = findings.filter((f, i, arr) =>
-    arr.findIndex((x) => x.file === f.file && x.line === f.line && x.kind === f.kind) === i
-  );
+  // One pass with a Set: per-line instruction checks can produce many findings.
+  const seen = new Set<string>();
+  const unique = findings.filter((f) => {
+    const key = `${f.file}\0${f.line ?? ''}\0${f.kind}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 
   // Sort by severity desc
   unique.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
