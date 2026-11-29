@@ -70,7 +70,7 @@ describe('ChannelManager', () => {
 
     expect(gate.canIntake).toHaveBeenCalledWith('+1234567890', 'direct');
     expect(resolver.resolve).toHaveBeenCalledWith('+1234567890', 'direct');
-    expect(quarantine.process).toHaveBeenCalledWith(mockMsg, expect.any(Object));
+    expect(quarantine.process).toHaveBeenCalledWith(mockMsg, expect.any(Object), '');
     // #277: the quarantine goal leads; a trusted_user's own words follow, quoted.
     const prompt = (orchestrator.submitTask as any).mock.calls[0][0].prompt as string;
     expect(prompt.startsWith('read test.txt\n')).toBe(true);

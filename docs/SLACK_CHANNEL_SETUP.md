@@ -9,6 +9,11 @@ Messages go through the same ChannelManager pipeline as Signal/Telegram: identit
 2. Bot scopes: `app_mentions:read`, `chat:write`, `im:history`, `im:read`, `im:write`.
 3. Subscribe to bot events: `app_mention`, `message.im`.
 4. Install to the workspace (`xoxb-…`) and invite the bot to `#zora-agents`.
+5. Optional: to reply in a thread Zora answered without mentioning her again, add the scope `channels:history` (and `groups:history` for private channels) and the event `message.channels` (`message.groups`), then reinstall. Zora still ignores every other channel message.
+
+## Conversations
+
+Zora keeps the last few turns with each person on each channel (six turns, each cut to 800 characters, forgotten after 30 minutes idle or a daemon restart), so a follow-up such as a bare email address is read as the answer to what she asked. Only senders whose own words reach Zora (`trusted_admin`, `trusted_user`, or `share_original_text = true`) get this, never a team mailbox, and nothing from other people in a channel is included. The history is held in memory only.
 
 Tokens are credentials: provision them through OneCLI as `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`. Never commit them.
 The adapter starts only when both are set and `channel-policy.toml` exists.
