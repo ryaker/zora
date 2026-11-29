@@ -357,6 +357,33 @@ export class PolicyEngine {
   }
 
   /**
+   * #233: write a grant-covered action to the hash-chained audit log.
+   * Returns false only when a logger is wired and the write failed. With no
+   * logger wired (unit tests, library use) it returns true: the orchestrator
+   * wires one at boot, so production never skips a prompt unrecorded.
+   * `detail` is the command text and may hold secrets; it goes through the
+   * logger's normal path, which is the same data the tool log already holds.
+   */
+  private async _recordGrantUse(grantId: string, action: string, toolName: string, detail: string): Promise<boolean> {
+    if (!this._auditLogger) return true;
+    try {
+      await this._auditLogger.log({
+        jobId: this._sessionId ?? 'unknown',
+        eventType: 'grant_applied',
+        timestamp: new Date().toISOString(),
+        provider: 'policy-engine',
+        toolName,
+        parameters: { action, grantId, detail },
+        result: { approvalSkipped: true },
+      });
+      return true;
+    } catch (err) {
+      log.error({ err, grantId, action }, 'could not audit grant use — falling back to approval');
+      return false;
+    }
+  }
+
+  /**
    * Human-readable description of what a tool would do.
    */
   private _describeAction(toolName: string, input: Record<string, unknown>): string {
@@ -698,7 +725,15 @@ export class PolicyEngine {
         // #233: a per-job grant skips the prompt for exactly the action/scope it names.
         // Everything above (path/command validation, budget) already ran, and drift
         // checks below still run, so a grant cannot allow anything policy forbids.
-        const grant = findCoveringGrant(getGrants?.(), action, input);
+        let grant = findCoveringGrant(getGrants?.(), action, input);
+        if (grant) {
+          // #233: "every action is still written to the audit log with the grant ID".
+          // Skipping the prompt without a durable record would make a grant invisible,
+          // so when an audit logger is wired and the write fails we fall back to the
+          // normal approval path instead of running unrecorded.
+          const recorded = await this._recordGrantUse(grant.id, action, toolName, detail);
+          if (!recorded) grant = null;
+        }
         if (grant) {
           log.info({ action, grantId: grant.id, tool: toolName }, 'always_flag action covered by job grant — approval skipped');
         } else if (this._flagCallback) {

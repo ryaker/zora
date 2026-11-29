@@ -97,3 +97,45 @@ describe('PolicyEngine always_flag with grants', () => {
     expect(res.behavior).toBe('deny');
   });
 });
+
+describe('grant use is audited (#233)', () => {
+  const policy: ZoraPolicy = {
+    filesystem: { allowed_paths: ['/home/user'], denied_paths: [], resolve_symlinks: true, follow_symlinks: false },
+    shell: { mode: 'allowlist', allowed_commands: ['git'], denied_commands: [], split_chained_commands: true, max_execution_time: '1m' },
+    actions: { reversible: [], irreversible: [], always_flag: ['git_push'] },
+    network: { allowed_domains: [], denied_domains: [], max_request_size: '10mb' },
+  };
+  const signal = new AbortController().signal;
+  const setup = (logImpl: () => Promise<unknown>) => {
+    const engine = new PolicyEngine(policy);
+    const flag = vi.fn(async () => false);
+    const log = vi.fn(logImpl);
+    engine.setFlagCallback(flag);
+    engine.setAuditLogger({ log } as never);
+    return { engine, flag, log };
+  };
+
+  it('writes a grant_applied entry carrying the grant id, then skips the prompt', async () => {
+    const { engine, flag, log } = setup(async () => ({}));
+    const res = await engine.createCanUseTool(() => [grant])('Bash', { command: 'git push origin agent/x' }, { signal });
+    expect(res.behavior).toBe('allow');
+    expect(flag).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+    const entry = log.mock.calls[0]![0] as { eventType: string; parameters: { grantId: string; action: string } };
+    expect(entry.eventType).toBe('grant_applied');
+    expect(entry.parameters).toMatchObject({ grantId: 'g1', action: 'git_push' });
+  });
+
+  it('fails closed to the normal approval path when the audit write fails', async () => {
+    const { engine, flag } = setup(async () => { throw new Error('disk full'); });
+    const res = await engine.createCanUseTool(() => [grant])('Bash', { command: 'git push origin agent/x' }, { signal });
+    expect(flag).toHaveBeenCalled();
+    expect(res.behavior).toBe('deny'); // the human (mock) says no
+  });
+
+  it('an out-of-scope push writes no grant entry', async () => {
+    const { engine, log } = setup(async () => ({}));
+    await engine.createCanUseTool(() => [grant])('Bash', { command: 'git push origin main' }, { signal });
+    expect(log).not.toHaveBeenCalled();
+  });
+});

@@ -906,6 +906,8 @@ export class Orchestrator {
       hashChain: sec.audit_hash_chain ?? true,
       singleWriter: sec.audit_single_writer ?? true,
     });
+    // #233: grant-covered actions are audited by the policy engine; it needs the logger.
+    this._policyEngine.setAuditLogger(this._auditLogger);
     await this._auditLogger.log({
       jobId: 'system',
       eventType: 'tool_invocation',
