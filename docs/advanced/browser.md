@@ -123,8 +123,10 @@ by default; the browser process starts only when a tool is called.
 
 ### Using it from Slack or Signal
 
-Channel tasks get only the tools their capability set lists. Add the browser to
-your role in `~/.zora/config/channel-policy.toml`:
+The `trusted_admin` and `trusted_user` roles get every browser tool without
+listing it (#318); risky clicks still ask. Any other role gets only the tools its
+capability set lists, so add the browser there in
+`~/.zora/config/channel-policy.toml`:
 
 ```toml
 [capability_sets.trusted_admin]

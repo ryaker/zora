@@ -94,12 +94,14 @@ requests read-only scopes and disables write tools).
 
 ### 5. Let your Slack identity use it
 
-Channel tasks only get the tools their capability set lists. In
-`~/.zora/config/channel-policy.toml`, add the whole connector and the transcription
-tool to the role your Slack user has:
+If your Slack user's role is `trusted_admin`, Zora can already read your
+Google data, and send, share, invite and delete (each of those asks), with
+no listing (#318). To let it create and edit your own files, events and
+drafts without asking, list the whole connector. Do the
+same for any other role. Both go in `~/.zora/config/channel-policy.toml`:
 
 ```toml
-[capability_sets.trusted_user]
+[capability_sets.trusted_admin]
 tools = [
   # …the tools already there…
   "mcp__google__*",       # every tool on the `google` connector

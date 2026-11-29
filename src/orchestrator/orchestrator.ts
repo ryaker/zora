@@ -1447,7 +1447,10 @@ export class Orchestrator {
       // Compose a canUseTool that enforces channel tool allowlist
       // INVARIANT-2: filter applied before SDK invocation, not after
       // #284: the gate itself lives in src/channels/channel-tool-gate.ts.
-      taskContext.canUseTool = buildChannelCanUseTool(capability, taskContext.canUseTool);
+      // #318: configured connectors are owner defaults for trusted roles.
+      taskContext.canUseTool = buildChannelCanUseTool(capability, taskContext.canUseTool, {
+        connectorServers: Object.keys(this._config.mcp?.servers ?? {}),
+      });
     }
 
     // ORCH-12: Run onTaskStart hooks (can modify context before routing)

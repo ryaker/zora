@@ -27,14 +27,17 @@ Unknown senders get no reply (INVARIANT-3). Add each Slack **user ID** (`U…`, 
 phone = "U0123ABCD"
 name = "Richard"
 channels = ["all"]
-role = "trusted_user"
+role = "trusted_admin"   # the owner: answers approvals and gets connectors (#318)
 ```
+
+Give `trusted_admin` to the owner only. Anyone else you let talk to Zora gets
+`trusted_user`.
 
 The role needs a capability set in the same file. To let Zora remember what
 you told it, include the three memory read tools:
 
 ```toml
-[capability_sets.trusted_user]
+[capability_sets.trusted_admin]
 tools = ["read_file", "web_search", "web_fetch",
          "memory_search", "recall_context", "graph_recall"]
 destructive_ops = false
@@ -52,6 +55,33 @@ and anything that writes still needs `bash` (#284). `git` is not included yet,
 because even `git status` can run commands from a repository's own config. PolicyEngine's
 allowed commands and denied paths still apply. Set `read_commands = false` in a
 capability set to turn this off.
+
+### Tools the owner gets without listing them (#318)
+
+`trusted_admin` and `trusted_user` also get Zora's safe-by-default tools, so a
+new one works from Slack without editing this file:
+
+- reads: `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`;
+- `check_permissions`, `request_permissions`;
+- memory: `memory_search`, `recall_context`, `graph_recall`, `memory_save`;
+- the browser: every `browser_*` tool;
+- `transcribe_audio`.
+
+`trusted_admin` (the owner) also gets the connectors configured under
+`[mcp.servers]` in `config.toml`, though not every tool on them. It gets the
+tools that read, and the calls that will ask: sends, shares, invites
+(including a calendar event with attendees) and deletes. A write the scorer
+can't classify, such as creating a Drive file or changing labels, would run
+unasked, so it still has to be listed in `tools` (for example
+`"mcp__google__*"`). `trusted_user` doesn't get connectors by default, so the
+people you add can't read your mail or Drive through Zora.
+
+This only makes them reachable. Risky browser clicks, connector sends and
+deletes still ask through the approval prompt. The never list still refuses,
+and PolicyEngine's denied paths still apply. Writes and `bash` still need
+listing in `tools`, with `destructive_ops = true`. Set `owner_defaults = false`
+in a capability set to use only its `tools` list. Set `owner_defaults = true`
+to give all of the above, connectors included, to another role.
 
 ## Behaviour
 
