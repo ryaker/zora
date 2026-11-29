@@ -35,8 +35,8 @@ const run = (h: IrreversibilityScorerHook, tool: string, args: Record<string, un
   h.run({ jobId: 'human-only-200', tool, arguments: args });
 
 describe('#200 human-only kinds', () => {
-  it('defaults to credential changes and moving money', () => {
-    expect(DEFAULT_HUMAN_ONLY_KINDS).toEqual(['credential_change', 'money_movement']);
+  it('defaults to credential changes, moving money and (#298) typing passwords into web pages', () => {
+    expect(DEFAULT_HUMAN_ONLY_KINDS).toEqual(['credential_change', 'money_movement', 'credential_entry']);
   });
 
   it.each([

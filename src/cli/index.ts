@@ -39,6 +39,7 @@ import { registerHookCommands } from './hook-commands.js';
 import { registerInitCommand } from './init-command.js';
 import { registerSecretCommands } from './secret-commands.js';
 import { registerSecurityCommands } from './security-commands.js';
+import { registerBrowserCommands } from './browser-commands.js';
 import { runDoctorChecks } from './doctor.js';
 import { createLogger } from '../utils/logger.js';
 import { expandHome } from '../utils/fs.js';
@@ -559,5 +560,6 @@ registerHookCommands(program, configDir);
 registerInitCommand(program);
 registerSecretCommands(program);
 registerSecurityCommands(program);
+registerBrowserCommands(program, configDir);
 
 program.parse();

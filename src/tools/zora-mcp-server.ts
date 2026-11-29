@@ -124,8 +124,11 @@ export function buildZoraMcpServer(
       // to the model as a tool error and let it recover.
       try {
         const result = await t.handler(args);
+        // #298: a tool that already returns text (a web page) is passed as-is;
+        // JSON-encoding it would turn every newline into `\n` for the model.
+        // Same rule as OllamaProvider's tool loop.
         return {
-          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+          content: [{ type: 'text' as const, text: typeof result === 'string' ? result : (JSON.stringify(result) ?? '') }],
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

@@ -69,6 +69,8 @@ import { SKILL_JUDGE_SYSTEM_PROMPT, type ReviewFn } from '../skills/skill-vetter
 import type { AcquireOptions } from '../skills/skill-acquirer.js';
 import { createSubagentTools } from '../tools/subagent-tool.js';
 import { createTranscribeTool } from '../tools/transcribe-tool.js';
+import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
+import { createBrowserTools } from '../tools/browser/browser-tools.js';
 import { ValidationPipeline } from '../memory/validation-pipeline.js';
 import { ContextCompressor } from '../memory/context-compressor.js';
 import { ObservationStore } from '../memory/observation-store.js';
@@ -231,6 +233,8 @@ export class Orchestrator {
 
   // PERF-06: custom tool definitions, built once per boot rather than per task.
   private _customTools: CustomToolDefinition[] | null = null;
+  /** #298: Zora's browser. Built with the tool list; the browser itself starts on first use. */
+  private _browserSession: BrowserSession | null = null;
 
   // MEM-34: the graph memory tier's main-thread façade. Null until boot, and
   // inert (every call a no-op) whenever the tier is disabled or degraded, so
@@ -1130,6 +1134,12 @@ export class Orchestrator {
     // PERF-06: drop the cached tool list so a re-boot rebuilds it against the
     // newly constructed subsystems rather than the ones being torn down here.
     this._customTools = null;
+
+    // #298: close Zora's browser and stop it answering the hook's element lookups.
+    if (this._browserSession) {
+      await this._browserSession.dispose().catch((err) => log.warn({ err }, 'Browser failed to close cleanly'));
+      this._browserSession = null;
+    }
 
     // MEM-34: stop the graph worker. `close()` flushes queued writes and is
     // safe on an inert client. Dropped to null with the tool list so a re-boot
@@ -2589,7 +2599,20 @@ export class Orchestrator {
     // #279: local speech-to-text. Read-only; checks its path against policy.
     const transcribeTool = createTranscribeTool({ validatePath: (p) => this._policyEngine.validatePath(p) });
 
-    return [...permissionTools, ...memoryTools, ...graphTools, recallContextTool, ...skillTools, planWorkflowTool, ...subagentTools, ...spawnTools, transcribeTool];
+    // #298: Zora's browser. Reads run free; clicks and keystrokes that act as
+    // Richard are classified per element and ask through the approval queue.
+    // policy.toml's [network] denied_domains applies too: the locked preset's
+    // `["*"]` means no web at all, so the browser is not offered.
+    const browserConfig = resolveBrowserConfig(this._config.browser);
+    const deniedDomains = this._policy.network?.denied_domains ?? [];
+    browserConfig.blockedDomains.push(...policyDomainsToHosts(deniedDomains));
+    let browserTools: CustomToolDefinition[] = [];
+    if (browserConfig.enabled && !deniedDomains.some((d) => d.trim() === '*')) {
+      this._browserSession ??= new BrowserSession(browserConfig);
+      browserTools = createBrowserTools(this._browserSession);
+    }
+
+    return [...permissionTools, ...memoryTools, ...graphTools, recallContextTool, ...skillTools, planWorkflowTool, ...subagentTools, ...spawnTools, transcribeTool, ...browserTools];
   }
 
   /**

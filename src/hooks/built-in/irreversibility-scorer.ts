@@ -20,6 +20,7 @@ import { getAgentPolicy, checkScoreLimit } from '../../core/project-policy.js';
 import { normalizeToolName } from '../../security/tool-names.js';
 import type { ApprovalQueue } from '../../core/approval-queue.js';
 import { ZORA_MCP_SERVER_NAME } from '../../tools/zora-mcp-server.js';
+import { classifyBrowserCall } from '../../tools/browser/classify.js';
 
 const log = createLogger('irreversibility-scorer');
 
@@ -50,8 +51,11 @@ export interface IrreversibilityConfig {
  * money between accounts even with approval; OpenAI dots keeps password
  * changes with the user. Payments are not on it: those products ask first,
  * and so does Zora (`payment` scores 90).
+ *
+ * #298: `credential_entry` is Zora typing a password or one-time code into a
+ * web page. Rich signs Zora's browser in himself (`zora-agent browser login`).
  */
-export const DEFAULT_HUMAN_ONLY_KINDS: readonly string[] = ['credential_change', 'money_movement'];
+export const DEFAULT_HUMAN_ONLY_KINDS: readonly string[] = ['credential_change', 'money_movement', 'credential_entry'];
 
 /**
  * Tool name → action key, for the `[actions.scores]` lookup.
@@ -286,7 +290,7 @@ export class IrreversibilityScorerHook implements ToolHook {
     ctx: ToolCallContext,
     score: number,
     reason: string,
-    options: { bypassBlanketAllow?: boolean } = {},
+    options: { bypassBlanketAllow?: boolean; action?: string; detail?: string } = {},
   ): Promise<ToolHookResult> {
     const queue = this._approvalQueue;
     if (!queue?.isEnabled()) {
@@ -294,10 +298,11 @@ export class IrreversibilityScorerHook implements ToolHook {
     }
 
     const approved = await queue.request({
-      action: toolToAction(ctx.tool, this._config.selfIdentityServers),
+      action: options.action ?? toolToAction(ctx.tool, this._config.selfIdentityServers),
       score,
       jobId: ctx.jobId,
       tool: ctx.tool,
+      ...(options.detail ? { detail: options.detail } : {}),
       ...(options.bypassBlanketAllow ? { bypassBlanketAllow: true } : {}),
     });
 
@@ -318,6 +323,15 @@ export class IrreversibilityScorerHook implements ToolHook {
     // run unasked. When the name did not classify, read the operation argument.
     if (actionKey === normalizeToolName(ctx.tool)) {
       actionKey = actionFromOperationArgument(ctx.tool, ctx.arguments, this._config.selfIdentityServers) ?? actionKey;
+    }
+    // #298: a browser tool's name says nothing about its effect (a click is a
+    // link as often as "Place order"), so Zora's browser tools are classified
+    // by the element they target. The detail tells Richard what he is asked.
+    let detail: string | undefined;
+    const browser = classifyBrowserCall(ctx.tool, ctx.arguments);
+    if (browser) {
+      actionKey = browser.action;
+      detail = browser.detail;
     }
     // #200: `passwd` and friends change a credential from the shell.
     if (actionKey === 'shell_exec' && typeof ctx.arguments?.['command'] === 'string'
@@ -369,7 +383,10 @@ export class IrreversibilityScorerHook implements ToolHook {
       log.warn({ tool: ctx.tool, score, jobId: ctx.jobId }, 'Action flagged for approval');
       // SEC-27: escalate rather than dead-end. Denies exactly as before when
       // there is no enabled queue to escalate to.
-      return await this._requestApproval(ctx, score, `approval_required:${score}`);
+      return await this._requestApproval(ctx, score, `approval_required:${score}`, {
+        action: actionKey,
+        ...(detail ? { detail } : {}),
+      });
     }
 
     if (score >= this._config.thresholds.warn) {
@@ -409,7 +426,7 @@ export class IrreversibilityScorerHook implements ToolHook {
           ctx,
           riskScores.composite,
           `approval_required:${riskScores.composite} (session risk — ${forecaster.getSummary(ctx.jobId)})`,
-          { bypassBlanketAllow: true },
+          { bypassBlanketAllow: true, action: actionKey, ...(detail ? { detail } : {}) },
         );
       }
     }
@@ -445,6 +462,16 @@ export const DEFAULT_IRREVERSIBILITY_SCORES: Record<string, number> = {
   // are human-only and refused before scoring (DEFAULT_HUMAN_ONLY_KINDS).
   payment:                90,
   http_request:           30,
+  // #298: Zora's browser, classified per element by src/tools/browser/classify.ts.
+  // Reading and following links run free; posting a form, an unlabelled
+  // button, or Enter in a non-search field asks.
+  browse:                 10,
+  browser_input:          15,
+  browser_click:          25,
+  browser_submit:         75,
+  // Human-only (refused before scoring). Scored too, at auto-deny, so a
+  // policy that replaces the never list still cannot let a password through.
+  credential_entry:       100,
 };
 
 export const DEFAULT_IRREVERSIBILITY_THRESHOLDS = {

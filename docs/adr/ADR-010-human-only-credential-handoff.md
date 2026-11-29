@@ -2,6 +2,10 @@
 
 - Status: Proposed (design only, no code) — issue #200
 - Source: OpenBot v1.1.0 evaluation (research/LOG.md, 2026-11-18, item 3)
+- Update (#298, 2026-11-29): the browser half is in. Zora's browser refuses typing into
+  password / one-time-code fields (`credential_entry`, human-only) and any action beyond
+  reading on account security pages (`credential_change`), matched on field attributes and
+  URL path only. See `docs/advanced/browser.md`. The `done`/`skip` handoff reply is not built.
 
 ## Context
 
