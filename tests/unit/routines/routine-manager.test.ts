@@ -260,6 +260,41 @@ prompt = "say hello"
     });
   });
 
+  describe('grants (#233)', () => {
+    const toml = (g: string) => `[routine]\nname = "g"\nschedule = "* * * * *"\n${g}\n[task]\nprompt = "x"\n`;
+    const load = async (body: string) => {
+      await fs.mkdir(path.join(testDir, 'routines'), { recursive: true });
+      await fs.writeFile(path.join(testDir, 'routines', 'g.toml'), toml(body), 'utf8');
+      await manager.init();
+    };
+
+    it('passes a git_push grant with a derived id to submitTask', async () => {
+      await load('[[routine.grants]]\naction = "git_push"\nbranches = ["agent/*"]\nremotes = ["origin"]');
+      expect(manager.scheduledCount).toBe(1);
+      await manager.runRoutine({ routine: { name: 'g', schedule: '* * * * *', grants: [{ action: 'git_push', branches: ['agent/*'], remotes: ['origin'] }] }, task: { prompt: 'p' } });
+      expect(submitTaskMock.mock.calls.at(-1)![0].grants).toEqual([
+        { id: 'routine:g:git_push:0', action: 'git_push', branches: ['agent/*'], remotes: ['origin'] },
+      ]);
+    });
+
+    it('routines without grants submit none', async () => {
+      await manager.runRoutine({ routine: { name: 'n', schedule: '* * * * *' }, task: { prompt: 'p' } });
+      expect(submitTaskMock.mock.calls.at(-1)![0].grants).toBeUndefined();
+    });
+
+    it.each([
+      ['unsupported action', '[[routine.grants]]\naction = "send_message"\nbranches = ["a"]\nremotes = ["o"]'],
+      ['missing remotes', '[[routine.grants]]\naction = "git_push"\nbranches = ["agent/*"]'],
+      ['missing branches', '[[routine.grants]]\naction = "git_push"\nremotes = ["origin"]'],
+      ['bare wildcard branch', '[[routine.grants]]\naction = "git_push"\nbranches = ["*"]\nremotes = ["origin"]'],
+      ['empty list', 'grants = []'],
+      ['not a list', 'grants = "git_push"'],
+    ])('rejects an invalid grant at load: %s', async (_n, body) => {
+      await load(body);
+      expect(manager.scheduledCount).toBe(0);
+    });
+  });
+
   it('passes model_preference to submitTask via runRoutine', async () => {
     const definition: RoutineDefinition = {
       routine: { name: 'r-model', schedule: '* * * * *', model_preference: 'claude-haiku' },

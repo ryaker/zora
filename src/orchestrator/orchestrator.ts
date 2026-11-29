@@ -760,6 +760,7 @@ export class Orchestrator {
           model: opts.model,
           maxCostTier: opts.maxCostTier,
           toolAllowlist: opts.toolAllowlist,
+          grants: opts.grants,
         }),
         this._baseDir,
       );
