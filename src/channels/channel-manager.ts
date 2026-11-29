@@ -144,6 +144,8 @@ export class ChannelManager {
     // Track whether the sender passed intake authorization.
     // INVARIANT-3: Unknown/denied senders receive NO response — even error replies.
     let intakeAuthorized = false;
+    // #315: a trusted sender is told why a task failed, not only that it did.
+    let explainErrors = false;
 
     try {
       // 1. Policy Gate: Check if sender is allowed to trigger intake
@@ -203,6 +205,7 @@ export class ChannelManager {
       // Sharing is decided once here, before quarantine, so a sender who may
       // not share text never has history read or written.
       const shareOriginal = sharesOriginalText(adapter.name, capability);
+      explainErrors = shareOriginal;
       const historyKey = ConversationHistory.key(adapter.name, channelId, sender);
       const earlier = shareOriginal ? this._history.recent(historyKey) : [];
 
@@ -280,7 +283,9 @@ export class ChannelManager {
       // INVARIANT-3: Unknown/denied senders receive NO response.
       if (intakeAuthorized) {
         try {
-          await adapter.send(msg.from, channelId, '❌ Sorry, I encountered an internal error. Check daemon logs.');
+          await adapter.send(msg.from, channelId, explainErrors
+            ? `❌ Sorry, that failed: ${describeError(err)}. The daemon log has the details under "Error in channel message pipeline".`
+            : '❌ Sorry, I encountered an internal error. Check daemon logs.');
         } catch (sendErr) {
           log.error({ sendErr, sender, channelId }, 'Failed to send error reply to authorized sender');
         }
@@ -353,4 +358,15 @@ export function buildChannelPrompt(goal: string, adapterName: string, content: s
 export function channelReadCommandsAllowed(capability: CapabilitySet): boolean {
   if (typeof capability.readCommands === 'boolean') return capability.readCommands;
   return SHARE_ORIGINAL_TEXT_ROLES.includes(capability.role);
+}
+
+/**
+ * #315: one line saying why a channel task failed, for a trusted sender.
+ * "Internal error, check daemon logs" told Richard nothing from his phone.
+ * First line of the message only, capped, so a stack trace never goes out.
+ */
+export function describeError(err: unknown): string {
+  const raw = err instanceof Error ? `${err.name === 'Error' ? '' : `${err.name}: `}${err.message}` : String(err);
+  const line = raw.split('\n')[0]!.trim() || 'unknown error';
+  return line.length > 200 ? `${line.slice(0, 200)}…` : line;
 }

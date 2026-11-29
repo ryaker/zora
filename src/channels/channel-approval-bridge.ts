@@ -24,7 +24,7 @@
  *  - Fail closed: no approver reachable means the send handler reports 0
  *    deliveries and the queue denies at once.
  */
-import type { ApprovalQueue } from '../core/approval-queue.js';
+import { formatClock, type ApprovalQueue } from '../core/approval-queue.js';
 import type { ChannelMessage, ChannelIdentity } from '../types/channel.js';
 import type { IChannelAdapter } from './channel-adapter.js';
 import { createLogger } from '../utils/logger.js';
@@ -105,7 +105,10 @@ export class ChannelApprovalBridge {
    */
   async tryHandle(adapter: IChannelAdapter, msg: ChannelMessage): Promise<{ consumed: boolean; accepted?: boolean }> {
     const cmd = this._queue.parseApprovalCommand(msg.content);
-    if (!cmd) return { consumed: false };
+    // #315: anything that tries to answer an approval is ours, parsed or not.
+    // Before, a reply the parser rejected went to the model, which read it as
+    // a stranger asking for permissions and refused at length.
+    if (!cmd && !this._queue.looksLikeApprovalReply(msg.content)) return { consumed: false };
 
     if (!this.isApprover(adapter.name, msg.from.phoneNumber)) {
       log.warn({ adapter: adapter.name, sender: msg.from.phoneNumber }, 'Approval reply from a non-approver — refused');
@@ -113,12 +116,24 @@ export class ChannelApprovalBridge {
       return { consumed: true, accepted: false };
     }
 
+    if (!cmd) {
+      await this._safeSend(adapter, msg.from, msg.channelId,
+        'I couldn\'t read that approval. Reply with `approve ZORA-XXXX` and then one of `allow`, `allow-30m`, `allow-session` or `deny`.');
+      return { consumed: true, accepted: false };
+    }
+
     const resolved = this._queue.handleReply(cmd.token, cmd.decision);
-    const reply = resolved
-      ? `✅ ${cmd.token}: ${cmd.decision}`
-      : `⚠️ ${cmd.token} is unknown or has expired.`;
-    await this._safeSend(adapter, msg.from, msg.channelId, reply);
+    await this._safeSend(adapter, msg.from, msg.channelId, resolved ? `✅ ${cmd.token}: ${cmd.decision}` : this._notOpen(cmd.token));
     return { consumed: true, accepted: resolved };
+  }
+
+  /** #315: a short, plain answer for a token that is no longer waiting. */
+  private _notOpen(token: string): string {
+    const e = this._queue.describeExpired(token);
+    if (!e) return `⚠️ ${token} isn't a request I'm waiting on. If you still want it done, ask me again.`;
+    const what = e.detail ? `${e.tool} (${e.detail})` : e.tool;
+    const why = e.reason === 'timed out' ? 'expired unanswered' : 'was denied because no approver could be reached';
+    return `⚠️ ${token} for ${what} ${why} at ${formatClock(e.endedAt)}, so I didn't do it. Ask me again and I'll ask you again.`;
   }
 
   private async _broadcast(message: string): Promise<number> {
