@@ -18,6 +18,7 @@ import type { CustomToolDefinition } from '../orchestrator/execution-loop.js';
 import { loadSkills } from '../skills/skill-loader.js';
 import { createLogger } from '../utils/logger.js';
 import type { PolicyEngine } from '../security/policy-engine.js';
+import { verifyVettedSkill } from '../skills/skill-acquirer.js';
 
 const log = createLogger('skill-tool');
 
@@ -154,6 +155,7 @@ export async function handleInvokeSkill(
   args: InvokeSkillArgs,
   checkPolicy: (pathOrTool: string, args?: Record<string, unknown>) => Promise<boolean>,
   skillsDir = SKILLS_DIR,
+  verify: typeof verifyVettedSkill = verifyVettedSkill,
 ): Promise<InvokeSkillResult> {
   const { name, context = {} } = args;
 
@@ -197,6 +199,15 @@ export async function handleInvokeSkill(
   const pathAllowed = await checkPolicy(resolvedSkillPath);
   if (!pathAllowed) {
     throw new Error(`Access to skill at "${resolvedSkillPath}" denied by policy`);
+  }
+
+  // #297: a skill Zora installed herself must still be the bytes that were
+  // vetted. Skills with no vetted-lock entry (the user's own, synthesized
+  // ones) are not affected.
+  const integrity = await verify(name, path.dirname(resolvedSkillPath));
+  if (!integrity.ok) {
+    log.warn({ skillName: name }, 'vetted skill changed since install — refusing to load');
+    throw new Error(integrity.reason);
   }
 
   let content = await fs.readFile(resolvedSkillPath, 'utf-8');

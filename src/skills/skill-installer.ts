@@ -20,7 +20,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import AdmZip from 'adm-zip';
+import { extractSkillArchive } from './skill-archive.js';
 import { scanSkillDir, formatScanReport, type FindingSeverity, SEVERITY_RANK } from './skill-scanner.js';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -57,7 +57,7 @@ function getTargetDir(options: InstallOptions): string {
 }
 
 /** Parse name from SKILL.md frontmatter */
-async function readSkillName(skillMdPath: string): Promise<string | null> {
+export async function readSkillName(skillMdPath: string): Promise<string | null> {
   try {
     const content = await fs.readFile(skillMdPath, 'utf-8');
     const match = content.match(/^---\n[\s\S]*?name:\s*([^\n]+)/m);
@@ -82,14 +82,9 @@ export async function installSkill(
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zora-skill-'));
 
   try {
-    let zip: AdmZip;
-    try {
-      zip = new AdmZip(skillFilePath);
-    } catch (err) {
-      throw new Error(`Cannot read archive: ${err instanceof Error ? err.message : String(err)}`);
-    }
-
-    zip.extractAllTo(tempDir, true);
+    // #297: entry-by-entry extraction that refuses zip-slip paths, symlinks
+    // and decompression bombs (AdmZip's extractAllTo trusts the archive).
+    await extractSkillArchive(skillFilePath, tempDir);
 
     // 2. Find the skill directory inside the extracted content
     //    The archive should contain exactly one top-level directory.
@@ -157,24 +152,8 @@ export async function installSkill(
       };
     }
 
-    // 6. Atomic install — copy to temp dir in target, then rename
-    // This ensures a valid version (old or new) always exists if something fails mid-copy
-    const targetBase = getTargetDir(options);
-    await fs.mkdir(targetBase, { recursive: true });
-    const installPath = path.join(targetBase, dirName);
-    const stagingPath = path.join(targetBase, `.${dirName}.installing`);
-
-    // Copy to staging first
-    await fs.cp(skillDir, stagingPath, { recursive: true });
-
-    // Atomic rename: removes old and puts new in place in one step
-    try {
-      await fs.rename(stagingPath, installPath);
-    } catch {
-      // rename can fail cross-device — fall back to rm + rename
-      await fs.rm(installPath, { recursive: true, force: true });
-      await fs.rename(stagingPath, installPath);
-    }
+    // 6. Atomic install
+    const installPath = await placeSkillDir(skillDir, getTargetDir(options), dirName);
 
     return {
       skillName,
@@ -187,4 +166,26 @@ export async function installSkill(
     // Always clean up temp dir
     await fs.rm(tempDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Copy a staged skill directory into `targetBase/dirName` atomically: copy to
+ * a hidden staging sibling, then rename over the old one, so a valid version
+ * (old or new) always exists if something fails mid-copy. Shared with the
+ * vetted install path (#297).
+ */
+export async function placeSkillDir(srcDir: string, targetBase: string, dirName: string): Promise<string> {
+  await fs.mkdir(targetBase, { recursive: true });
+  const installPath = path.join(targetBase, dirName);
+  const stagingPath = path.join(targetBase, `.${dirName}.installing`);
+  await fs.rm(stagingPath, { recursive: true, force: true });
+  await fs.cp(srcDir, stagingPath, { recursive: true });
+  try {
+    await fs.rename(stagingPath, installPath);
+  } catch {
+    // rename fails onto a non-empty directory (and cross-device): rm + rename
+    await fs.rm(installPath, { recursive: true, force: true });
+    await fs.rename(stagingPath, installPath);
+  }
+  return installPath;
 }

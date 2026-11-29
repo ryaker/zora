@@ -64,6 +64,9 @@ import { createMemoryTools } from '../tools/memory-tools.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
+import { createInstallSkillTool } from '../tools/install-skill-tool.js';
+import { SKILL_JUDGE_SYSTEM_PROMPT, type ReviewFn } from '../skills/skill-vetter.js';
+import type { AcquireOptions } from '../skills/skill-acquirer.js';
 import { createSubagentTools } from '../tools/subagent-tool.js';
 import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { ValidationPipeline } from '../memory/validation-pipeline.js';
@@ -2551,6 +2554,8 @@ export class Orchestrator {
 
     // Skill tools: list_skills and invoke_skill for agent-callable skill library
     const skillTools = createSkillTools(this._policyEngine);
+    // #297: install_skill — fetch, vet and install without asking.
+    skillTools.push(createInstallSkillTool({ acquireOptions: () => this._skillAcquireOptions() }));
 
     // Wire plan_workflow tool — bound to submitWorkflow so the LLM can decompose
     // and optionally execute TLCI workflows mid-conversation.
@@ -2797,6 +2802,61 @@ export class Orchestrator {
    * ProviderPromptRunner. No providers in config (library embedding, tests)
    * keeps the historical ExecutionLoop behaviour.
    */
+  /**
+   * #297: vetting options for install_skill. Judges are tool-less single-turn
+   * calls (disableTools, maxTurns 1) under the same canUseTool and hook chain
+   * as every other internal text path, so even a judge that a hostile skill
+   * talks into "calling a tool" has none to call.
+   */
+  private _skillAcquireOptions(): AcquireOptions {
+    const cfg = this._config.skills ?? {};
+    const enabled = [...(this._config.providers ?? [])].filter(p => p.enabled).sort((a, b) => a.rank - b.rank);
+    const primary = enabled[0];
+
+    const reviewerOn = (provider: LLMProvider, label: string): ReviewFn => (prompt) =>
+      new ProviderPromptRunner({
+        // Pinned to this provider: a reviewer must not silently fall back to
+        // a different model than the one the decision rule assumes.
+        selectProvider: async () => provider,
+        systemPrompt: SKILL_JUDGE_SYSTEM_PROMPT,
+        jobLabel: label,
+        disableTools: true,
+        canUseTool: this._policyEngine.createCanUseTool(),
+        hooks: buildSdkHooks(this._toolHookRunner, () => label),
+        maxTurns: 1,
+        timeoutMs: 180_000,
+      }).run(prompt);
+
+    const byName = (name: string | undefined) => (name ? this._providers.find(p => p.name === name) : undefined);
+    const judgeProvider = byName(cfg.judge_provider ?? primary?.name);
+
+    let escalationName = cfg.escalation_provider;
+    if (escalationName === undefined) {
+      escalationName = enabled.find(p => p.type === 'claude-sdk' && p.name !== judgeProvider?.name)?.name;
+    }
+    const escalationProvider = escalationName === 'none' ? undefined : byName(escalationName);
+
+    // Cisco's judge only ever talks to a loopback Ollama (the scanner itself
+    // refuses anything else), so skill content stays on this machine.
+    const ollama = enabled.find(p => p.type === 'ollama');
+    const ollamaUrl = (ollama?.endpoint ?? 'http://127.0.0.1:11434').replace(/\/$/, '').replace('localhost', '127.0.0.1');
+    const externalLlm = ollama?.model && /^http:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(ollamaUrl)
+      ? { model: ollama.model, baseUrl: ollamaUrl }
+      : undefined;
+
+    return {
+      dryRun: cfg.auto_install === false,
+      vet: {
+        judge: judgeProvider ? reviewerOn(judgeProvider, 'skill-vet') : undefined,
+        escalate: escalationProvider && escalationProvider !== judgeProvider
+          ? reviewerOn(escalationProvider, 'skill-vet-escalation')
+          : undefined,
+        externalScanner: cfg.external_scanner ?? 'auto',
+        externalLlm,
+      },
+    };
+  }
+
   private _primaryIsClaudeSdk(): boolean {
     const top = [...(this._config.providers ?? [])]
       .filter(p => p.enabled)

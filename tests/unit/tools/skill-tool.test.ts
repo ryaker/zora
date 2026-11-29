@@ -20,6 +20,12 @@ import {
 // Skill paths are constructed relative to the passed skillsDir so the resolved-path
 // traversal check in handleInvokeSkill stays within whichever directory is used.
 
+// #297: the vetted-lock integrity check reads ~/.zora; it has its own tests in
+// tests/unit/skills/skill-acquirer.test.ts. Here every skill is unvetted.
+vi.mock('../../../src/skills/skill-acquirer.js', () => ({
+  verifyVettedSkill: vi.fn().mockResolvedValue({ ok: true, vetted: false }),
+}));
+
 vi.mock('../../../src/skills/skill-loader.js', () => ({
   loadSkills: vi.fn().mockImplementation(async (dir?: string) => {
     const base = dir ?? path.join(os.homedir(), '.claude', 'skills');
@@ -159,6 +165,14 @@ describe('handleInvokeSkill', () => {
     // restore for next tests
     vi.mocked(fs.readFile).mockResolvedValue('# Skill content\n\nHello {{name}}!');
     void loadSkills; // keep import alive
+  });
+
+  it('refuses a vetted skill whose files changed since install (#297)', async () => {
+    const verify = vi.fn().mockResolvedValue({ ok: false, reason: 'Skill "sophia-image-generator" changed after it was vetted' });
+    await expect(
+      handleInvokeSkill({ name: 'sophia-image-generator' }, allowAll, MOCK_SKILLS_DIR, verify),
+    ).rejects.toThrow(/changed after it was vetted/);
+    expect(verify).toHaveBeenCalledWith('sophia-image-generator', path.join(MOCK_SKILLS_DIR, 'sophia-image-generator'));
   });
 
   it('throws when policy denies', async () => {
