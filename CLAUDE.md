@@ -42,7 +42,8 @@ src/
                   # signal/ and telegram/ adapters, webhook server
   steering/       # mid-task steering messages, flags, Telegram gateway
   teams/          # multi-agent teams: mailbox, agent loader, Gemini bridge, PR lifecycle
-  skills/         # skill loader/installer, SkillSynthesizer, SkillsLock, auditor + scanner
+  skills/         # skill loader/installer, SkillSynthesizer, SkillsLock, auditor + scanner,
+                  # install_skill pipeline: fetcher → vetter (scanner, skill-scanner, LLM judge) → acquirer
   routines/       # cron and event-triggered routines, heartbeat
   dashboard/      # Express server + auth middleware + cost tracker + React frontend/
   services/       # NegativeCache (cross-session failure memory)

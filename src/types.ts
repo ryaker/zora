@@ -663,8 +663,27 @@ export interface ZoraConfig {
   hooks?: HookConfigEntry[];
   /** Per-project identity config — name, color, icon for multi-instance differentiation */
   project?: ProjectConfig;
+  /** #297: the install_skill tool's vetting settings. */
+  skills?: SkillsConfig;
   /** #298: Zora's own browser; see BrowserConfig. */
   browser?: BrowserConfig;
+}
+
+/**
+ * #297: `[skills]` in config.toml. Every field is optional; with none set,
+ * install_skill vets with the built-in scanner, skill-scanner if it is on
+ * PATH, a judge on the primary provider and escalation to the first enabled
+ * claude-sdk provider that is not the primary.
+ */
+export interface SkillsConfig {
+  /** false: install_skill only vets (as if dry_run). Default true. */
+  auto_install?: boolean;
+  /** Cisco skill-scanner: 'auto' (use if installed), 'required' (hold without it), 'off'. */
+  external_scanner?: 'auto' | 'required' | 'off';
+  /** Provider name for the first-pass judge. Default: the primary. */
+  judge_provider?: string;
+  /** Provider name for borderline escalation. "none" disables escalation. */
+  escalation_provider?: string;
 }
 
 // ─── Browser Configuration ──────────────────────────────────────────

@@ -404,6 +404,45 @@ non-empty `attendees` (unless `send_updates = "none"`) or a `forward` address.
 `grant` and `rsvp` count as send verbs, and a name about permissions or ACLs
 (`set_drive_file_permissions`) counts as sharing.
 
+### `[skills]`
+
+How the `install_skill` tool vets third-party skills (#297). Zora calls the tool
+herself with a source such as `github:owner/repo/path/to/skill[@ref]`, a
+`https://github.com/...` URL, or an `https://` link to a `.skill`/`.zip`. GitHub
+sources are pinned to the commit SHA they resolve to. Nobody is asked: the
+result is one of
+
+- **install**: copied into `~/.claude/skills/<name>/` and recorded in
+  `~/.zora/skills/vetted.lock.json` with its source, commit and a hash of every
+  file. `invoke_skill` refuses the skill if its files later stop matching.
+- **hold**: borderline and not cleared. Kept in
+  `~/.zora/quarantine/skills/<name>@<sha>/` with a `.verdict.txt`, never loaded.
+  To install it anyway, package it and run `zora-agent skill install <file> --force`.
+- **block**: refused and discarded.
+
+The checks, in order: the built-in scanner (code AST, shell/Python patterns,
+secrets, prompt-injection and concealment phrasing, hidden Unicode, symlinks,
+binaries); Cisco AI Defense's [`skill-scanner`](https://github.com/cisco-ai-defense/skill-scanner)
+if it is on `PATH`, with its LLM judge on the local Ollama daemon when the
+Ollama provider's endpoint is loopback; a tool-less one-turn review on the judge
+provider; and, for a borderline result, one review on the escalation provider.
+Any CRITICAL finding or a "malicious" verdict blocks. A HIGH finding, a Cisco
+MEDIUM finding, a "suspicious" verdict, a "safe" verdict under 0.7 confidence,
+or any reviewer error is borderline; only an escalation "safe" at 0.8 or above
+installs it. An installed skill gets no extra permissions: what it tells Zora to
+do still goes through the policy, hooks and approval gate.
+
+Install the optional scanner with `uv tool install cisco-ai-skill-scanner`
+(or `pipx install cisco-ai-skill-scanner`). Rules alone catch a small share of
+malicious skills, which is why the review step is never skipped.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `auto_install` | boolean | `true` | `false` makes `install_skill` vet only, as if `dry_run` were set. |
+| `external_scanner` | string | `"auto"` | `"auto"` uses `skill-scanner` when installed; `"required"` holds every skill when it is missing; `"off"` never runs it. `$ZORA_SKILL_SCANNER_BIN` overrides the binary. |
+| `judge_provider` | string | rank-1 provider | Provider name for the first review. |
+| `escalation_provider` | string | first enabled `claude-sdk` provider that is not the judge | Provider name for the borderline review, using that provider's `model`. `"none"` turns escalation off, so borderline skills are held. |
+
 ### `[browser]`
 
 Zora's own browser (#298). Guide: `docs/advanced/browser.md`.
