@@ -164,4 +164,4 @@ What it would take on this stack:
 Recommendation: most of what Rich would use desktop control for is a web app,
 which the browser now covers. If a native app comes up that has no web or
 connector route, build the accessibility-tree version for that app first.
-Tracked in a follow-up issue.
+Tracked in #301.
