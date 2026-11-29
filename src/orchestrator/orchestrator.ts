@@ -2625,7 +2625,14 @@ export class Orchestrator {
    */
   private _buildTokenAwareCanUseTool(jobId: string): (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
     // #233: grants are read lazily from the job's token (never from tool input).
-    const policyCanUseTool = this._policyEngine.createCanUseTool(() => this._activeTokens.get(jobId)?.grants);
+    const policyCanUseTool = this._policyEngine.createCanUseTool(
+      () => this._activeTokens.get(jobId)?.grants,
+      // #308: an approver's allow-rule reply adds a grant to this job's token only.
+      (grant) => {
+        const tok = this._activeTokens.get(jobId);
+        if (tok) tok.grants = [...(tok.grants ?? []), grant];
+      },
+    );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
       const token = this._activeTokens.get(jobId);
       if (token) {

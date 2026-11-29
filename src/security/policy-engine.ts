@@ -28,7 +28,7 @@ import type { BudgetStatus, DryRunResult } from './security-types.js';
 import type { IntentCapsuleManager } from './intent-capsule.js';
 import type { AuditLogger } from './audit-logger.js';
 import type { ApprovalQueue } from '../core/approval-queue.js';
-import { findCoveringGrant, type ActionGrant } from './action-grants.js';
+import { findCoveringGrant, parseGitPush, type ActionGrant } from './action-grants.js';
 import {
   shellTokenize,
   splitChainedCommands,
@@ -368,6 +368,29 @@ export class PolicyEngine {
   }
 
   /**
+   * #308: the rule an approver may keep for the rest of this job, derived from
+   * the parsed push itself, never from reply text. Only an explicit, wildcard-free
+   * branch on a named remote qualifies; anything ambiguous offers no rule.
+   */
+  private _pushRule(
+    action: string,
+    input: Record<string, unknown>,
+    addGrant: ((grant: ActionGrant) => void) | undefined,
+  ): { rule?: { description: string; apply: () => void } } {
+    if (action !== 'git_push' || !addGrant) return {};
+    const parsed = parseGitPush(typeof input['command'] === 'string' ? input['command'] : '');
+    if (!parsed || parsed.branches.length === 0 || parsed.branches.some(b => /[*?[\]\s]/.test(b))) return {};
+    const { remote, branches } = parsed;
+    const jobId = this._sessionId ?? 'unknown';
+    return {
+      rule: {
+        description: `git push to ${remote}: ${branches.join(', ')}`,
+        apply: () => addGrant({ id: `rule:${jobId}:git_push:${remote}:${branches.join('+')}`, action: 'git_push', branches: [...branches], remotes: [remote] }),
+      },
+    };
+  }
+
+  /**
    * #233: write a grant-covered action to the hash-chained audit log.
    * Returns false only when a logger is wired and the write failed. With no
    * logger wired (unit tests, library use) it returns true: the orchestrator
@@ -613,7 +636,11 @@ export class PolicyEngine {
    *  4. Intent capsule drift check -- detect if the action diverges from the original task goal.
    *  5. Dry-run interception -- if enabled, deny with a preview message instead of executing.
    */
-  createCanUseTool(getGrants?: () => readonly ActionGrant[] | undefined): (
+  createCanUseTool(
+    getGrants?: () => readonly ActionGrant[] | undefined,
+    /** #308: adds a grant to the calling job (trusted; invoked only from an approver's allow-rule reply). */
+    addGrant?: (grant: ActionGrant) => void,
+  ): (
     toolName: string,
     input: Record<string, unknown>,
     options: { signal: AbortSignal },
@@ -765,6 +792,7 @@ export class PolicyEngine {
             score: 85,
             jobId: this._sessionId ?? 'unknown',
             tool: toolName,
+            ...this._pushRule(action, input, addGrant),
           });
           if (!approved) {
             return {

@@ -229,7 +229,7 @@ export class TelegramGateway {
     });
 
     /**
-     * /approve ZORA-XXXX allow|deny|allow-30m|allow-session
+     * /approve ZORA-XXXX allow|deny|allow-rule|allow-30m|allow-session
      */
     // #265: approval questions now show the reply without a slash (Slack
     // swallows `/approve`), so accept both spellings here too.
@@ -241,7 +241,7 @@ export class TelegramGateway {
       const text = `/approve ${match![1]!}`;
       const parsed = this._approvalQueue.parseApprovalCommand(text);
       if (!parsed) {
-        this._bot.sendMessage(msg.chat.id, '❌ Invalid approval command. Use: /approve ZORA-XXXX allow|deny|allow-30m|allow-session');
+        this._bot.sendMessage(msg.chat.id, '❌ Invalid approval command. Use: /approve ZORA-XXXX allow|deny|allow-rule|allow-30m|allow-session');
         return;
       }
 
@@ -260,7 +260,7 @@ export class TelegramGateway {
       const help = '🛰 **Zora Tactical Link**\n\n' +
                    '/steer <job_id> <message> — Inject course correction\n' +
                    '/status <job_id> — Check task progress\n' +
-                   '/approve <token> allow|deny|allow-30m|allow-session — Respond to approval request\n' +
+                   '/approve <token> allow|deny|allow-rule|allow-30m|allow-session — Respond to approval request\n' +
                    '/help — Show this menu';
       this._bot.sendMessage(msg.chat.id, help, { parse_mode: 'Markdown' });
     });
