@@ -19,7 +19,7 @@ export interface ActionGrant {
   id: string;
   /**
    * Action key, as classified by PolicyEngine (e.g. `git_push`).
-   * WARNING: only git_push has constraint matching. A grant for any other action
+   * WARNING: only git_push and send_message have constraint matching. A grant for any other action
    * covers EVERY instance of it for the job, i.e. it is a blanket for that action.
    * Add constraints for an action here before granting it from a submitter.
    */
@@ -28,6 +28,32 @@ export interface ActionGrant {
   branches?: string[];
   /** git_push only: remote names the push may target. Required for git_push (URLs never match). */
   remotes?: string[];
+  /**
+   * send_message only (#309): exact destination ids (channel/chat/recipient) the
+   * send may target. Required; no globs, so `#ops` never covers `#ops-private`.
+   */
+  destinations?: string[];
+}
+
+/** Argument keys that name where a send goes. A send naming none of them never matches. */
+const DESTINATION_KEYS = ['channel', 'channel_id', 'chat_id', 'to', 'recipient', 'recipients', 'cc', 'bcc'];
+
+/**
+ * Every destination a send names, or null when it names none or anything
+ * unparseable (non-string value, empty entry): fail closed so the prompt runs.
+ */
+export function extractSendDestinations(input: Record<string, unknown>): string[] | null {
+  const out: string[] = [];
+  for (const key of DESTINATION_KEYS) {
+    const v = input[key];
+    if (v === undefined || v === null) continue;
+    const vals = Array.isArray(v) ? v : [v];
+    for (const x of vals) {
+      if (typeof x !== 'string' || !x.trim()) return null;
+      out.push(x.trim());
+    }
+  }
+  return out.length ? out : null;
 }
 
 function globToRegExp(glob: string): RegExp {
@@ -85,6 +111,12 @@ export function findCoveringGrant(
       if (!g.remotes?.length || !g.remotes.includes(parsed.remote)) continue;
       const res = g.branches.map(globToRegExp);
       if (parsed.branches.every(b => res.some(r => r.test(b)))) return g;
+      continue;
+    }
+    if (action === 'send_message') {
+      if (!g.destinations?.length) continue; // an unconstrained send grant is never valid
+      const dests = extractSendDestinations(toolInput);
+      if (dests && dests.every(d => g.destinations!.includes(d))) return g;
       continue;
     }
     return g;

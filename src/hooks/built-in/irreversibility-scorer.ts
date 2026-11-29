@@ -19,6 +19,7 @@ import { getGlobalForecaster } from '../../core/memory-risk-forecaster.js';
 import { getAgentPolicy, checkScoreLimit } from '../../core/project-policy.js';
 import { normalizeToolName } from '../../security/tool-names.js';
 import type { ApprovalQueue } from '../../core/approval-queue.js';
+import { findCoveringGrant, type ActionGrant } from '../../security/action-grants.js';
 import { ZORA_MCP_SERVER_NAME } from '../../tools/zora-mcp-server.js';
 import { classifyBrowserCall } from '../../tools/browser/classify.js';
 
@@ -297,7 +298,23 @@ export class IrreversibilityScorerHook implements ToolHook {
 
   private _approvalQueue: ApprovalQueue | undefined;
 
+  private _grants: ((jobId: string) => readonly ActionGrant[] | undefined) | undefined;
+  private _recordGrant: ((jobId: string, grantId: string, tool: string, detail: string) => Promise<boolean>) | undefined;
+
   constructor(private readonly _config: IrreversibilityConfig) {}
+
+  /**
+   * #309: per-job send grants. `grants` reads the job's trusted capability
+   * token; `record` writes the audit entry and returns false if it could not,
+   * in which case the normal approval prompt runs (a grant never acts unrecorded).
+   */
+  setGrantSource(
+    grants: (jobId: string) => readonly ActionGrant[] | undefined,
+    record: (jobId: string, grantId: string, tool: string, detail: string) => Promise<boolean>,
+  ): void {
+    this._grants = grants;
+    this._recordGrant = record;
+  }
 
   /**
    * SEC-27: registers the human-in-the-loop gate this hook escalates to.
@@ -444,6 +461,15 @@ export class IrreversibilityScorerHook implements ToolHook {
 
     if (score >= this._config.thresholds.flag) {
       log.warn({ tool: ctx.tool, score, jobId: ctx.jobId }, 'Action flagged for approval');
+      // #309: a job grant naming these exact destinations skips the prompt only.
+      // human_only / auto_deny / project policy above already ran.
+      if (actionKey === 'send_message' && this._grants && this._recordGrant) {
+        const grant = findCoveringGrant(this._grants(ctx.jobId), 'send_message', ctx.arguments);
+        if (grant && await this._recordGrant(ctx.jobId, grant.id, ctx.tool, detail ?? ctx.tool)) {
+          log.info({ tool: ctx.tool, grantId: grant.id, jobId: ctx.jobId }, 'send covered by job grant — approval skipped');
+          return { allow: true };
+        }
+      }
       // SEC-27: escalate rather than dead-end. Denies exactly as before when
       // there is no enabled queue to escalate to.
       return await this._requestApproval(ctx, score, `approval_required:${score}`, {

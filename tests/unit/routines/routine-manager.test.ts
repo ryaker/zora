@@ -283,7 +283,8 @@ prompt = "say hello"
     });
 
     it.each([
-      ['unsupported action', '[[routine.grants]]\naction = "send_message"\nbranches = ["a"]\nremotes = ["o"]'],
+      ["send_message without destinations", '[[routine.grants]]\naction = "send_message"\nbranches = ["a"]\nremotes = ["o"]'],
+      ["send_message wildcard destination", '[[routine.grants]]\naction = "send_message"\ndestinations = ["#ops*"]'],
       ['missing remotes', '[[routine.grants]]\naction = "git_push"\nbranches = ["agent/*"]'],
       ['missing branches', '[[routine.grants]]\naction = "git_push"\nremotes = ["origin"]'],
       ['bare wildcard branch', '[[routine.grants]]\naction = "git_push"\nbranches = ["*"]\nremotes = ["origin"]'],

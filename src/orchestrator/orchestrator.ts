@@ -965,6 +965,27 @@ export class Orchestrator {
     if (this._approvalQueue) {
       irreversibilityScorer.setApprovalQueue(this._approvalQueue);
     }
+    // #309: send grants, audited exactly like git_push grants (fail closed on a failed write).
+    irreversibilityScorer.setGrantSource(
+      (jobId) => this._activeTokens.get(jobId)?.grants,
+      async (jobId, grantId, tool, detail) => {
+        try {
+          await this._auditLogger.log({
+            jobId,
+            eventType: 'grant_applied',
+            timestamp: new Date().toISOString(),
+            provider: 'irreversibility-scorer',
+            toolName: tool,
+            parameters: { action: 'send_message', grantId, detail },
+            result: { approvalSkipped: true },
+          });
+          return true;
+        } catch (err) {
+          log.error({ err, grantId }, 'could not audit send grant use — falling back to approval');
+          return false;
+        }
+      },
+    );
     this._irreversibilityScorer = irreversibilityScorer;
     this._toolHookRunner.register(irreversibilityScorer);
 

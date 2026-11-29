@@ -251,7 +251,7 @@ export class RoutineManager {
         maxCostTier: routine.max_cost_tier,
         toolAllowlist: routine.does === 'notify' ? [...NOTIFY_ROUTINE_TOOLS] : undefined,
         ...(routine.grants?.length
-          ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, branches: [...g.branches], remotes: [...g.remotes] })) }
+          ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, ...(g.branches ? { branches: [...g.branches] } : {}), ...(g.remotes ? { remotes: [...g.remotes] } : {}), ...(g.destinations ? { destinations: [...g.destinations] } : {}) })) }
           : {}),
       });
     } finally {
@@ -410,7 +410,7 @@ export class RoutineManager {
 
     // #233: grants must be well-formed or the routine is rejected (never silently widened/dropped).
     if (r['grants'] !== undefined && !this._validGrants(r['grants'])) {
-      log.error({ routine: r['name'] }, 'Invalid grants (only git_push with non-empty branches and remotes string arrays) — rejecting');
+      log.error({ routine: r['name'] }, 'Invalid grants (git_push needs branches+remotes, send_message needs destinations; non-empty string arrays) — rejecting');
       return false;
     }
 
@@ -432,6 +432,10 @@ export class RoutineManager {
     return g.every(e => {
       if (!e || typeof e !== 'object') return false;
       const o = e as Record<string, unknown>;
+      if (o['action'] === 'send_message') {
+        // #309: exact ids only; a wildcard would be a blanket send grant.
+        return strs(o['destinations']) && !(o['destinations'] as string[]).some(d => /[*?]/.test(d));
+      }
       return o['action'] === 'git_push' && strs(o['branches']) && strs(o['remotes'])
         // a bare '*' branch grant would be a blanket push grant
         && !(o['branches'] as string[]).some(b => /^\*+$/.test(b));
