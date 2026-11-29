@@ -72,10 +72,18 @@ export class ApprovalQueue {
    * only for the config-driven setSessionBlanketAllow (auto_approve_low_risk).
    */
   private _blanketScope: { tool: string; jobId: string } | null = null;
+  /**
+   * #296: the config-driven low-risk blanket (steering.auto_approve_low_risk)
+   * lives apart from reply-created grants, so an allow-30m / allow-session
+   * reply can neither widen nor, on expiry, switch off configured behaviour.
+   */
+  private _configBlanketMaxScore = 0;     // 0 = not pre-activated
 
   private _blanketCovers(opts: { score: number; tool?: string; jobId?: string; bypassBlanketAllow?: boolean }): boolean {
+    if (opts.bypassBlanketAllow) return false;
+    if (opts.score < this._configBlanketMaxScore) return true;
     const active = this._blanketSessionScoped || Date.now() < this._blanketAllowUntil;
-    if (!active || opts.bypassBlanketAllow || !(opts.score < this._blanketMaxScore)) return false;
+    if (!active || !(opts.score < this._blanketMaxScore)) return false;
     if (!this._blanketScope) return true;
     return Boolean(opts.tool) && toolNameEquals(opts.tool as string, this._blanketScope.tool) && opts.jobId === this._blanketScope.jobId;
   }
@@ -243,9 +251,7 @@ export class ApprovalQueue {
       log.warn({ maxScore }, 'setSessionBlanketAllow: invalid maxScore — blanket allow not activated');
       return;
     }
-    this._blanketSessionScoped = true;
-    this._blanketMaxScore = maxScore;
-    this._blanketScope = null;
+    this._configBlanketMaxScore = maxScore;
     log.info({ maxScore }, 'auto_approve_low_risk: session blanket allow pre-activated');
   }
 
