@@ -107,6 +107,7 @@ import { SignalIntakeAdapter } from '../channels/signal/signal-intake-adapter.js
 import { SignalResponseGateway } from '../channels/signal/signal-response-gateway.js';
 import type { SettingsNotInEffectNotice } from '../providers/claude-provider.js';
 import { ClaudeProvider } from '../providers/claude-provider.js';
+import { buildRuntimeFacts, reportedModel, withRuntimeFacts, zoraBuild } from './runtime-facts.js';
 
 const log = createLogger('orchestrator');
 
@@ -1662,6 +1663,18 @@ export class Orchestrator {
     // ERR-20: remember which provider is running this job so cancelTask(jobId)
     // has something to abort. Rebound on every failover hop.
     this._activeJobProviders.set(taskContext.jobId, provider);
+
+    // Tell the model the time, its provider/model and Zora's version. They come
+    // from the daemon, so no tool or file access is needed. Rewritten on every
+    // hop so a failover names the provider that is actually answering.
+    const providerCfg = this._config.providers?.find(p => p.name === provider.name);
+    taskContext.systemPrompt = withRuntimeFacts(taskContext.systemPrompt, buildRuntimeFacts({
+      now: new Date(),
+      providerName: provider.name,
+      providerType: providerCfg?.type,
+      model: reportedModel(provider.name, providerCfg?.type, providerCfg?.model, taskContext.modelPreference),
+      build: zoraBuild(),
+    }));
 
     try {
       try {
