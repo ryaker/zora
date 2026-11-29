@@ -20,6 +20,7 @@ import os from 'node:os';
 import cron, { type ScheduledTask } from 'node-cron';
 import * as smol from 'smol-toml';
 import type { RoutineDefinition, CostTier } from '../types.js';
+import type { ActionGrant } from '../security/action-grants.js';
 import { NOTIFY_ROUTINE_TOOLS } from '../security/tool-names.js';
 import { EventTriggerManager } from './event-triggers.js';
 import { createLogger } from '../utils/logger.js';
@@ -36,6 +37,8 @@ export type RoutineTaskSubmitter = (options: {
   maxCostTier?: CostTier;
   /** #202: restrict the job to this tool allowlist (notify routines). */
   toolAllowlist?: string[];
+  /** #233: grants from the routine definition (trusted config, not model input). */
+  grants?: ActionGrant[];
 }) => Promise<string>;
 
 /** Default poll interval for EventTriggerManager (1 second). */
@@ -247,6 +250,9 @@ export class RoutineManager {
         model: routine.model_preference,
         maxCostTier: routine.max_cost_tier,
         toolAllowlist: routine.does === 'notify' ? [...NOTIFY_ROUTINE_TOOLS] : undefined,
+        ...(routine.grants?.length
+          ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, branches: [...g.branches], remotes: [...g.remotes] })) }
+          : {}),
       });
     } finally {
       if (tracked) tracked.inFlight--;
@@ -402,6 +408,12 @@ export class RoutineManager {
       return false;
     }
 
+    // #233: grants must be well-formed or the routine is rejected (never silently widened/dropped).
+    if (r['grants'] !== undefined && !this._validGrants(r['grants'])) {
+      log.error({ routine: r['name'] }, 'Invalid grants (only git_push with non-empty branches and remotes string arrays) — rejecting');
+      return false;
+    }
+
     // Validate optional max_cost_tier if present
     if (r['max_cost_tier'] !== undefined) {
       const validTiers = ['free', 'included', 'metered', 'premium'];
@@ -411,6 +423,19 @@ export class RoutineManager {
     }
 
     return true;
+  }
+
+  private _validGrants(g: unknown): boolean {
+    if (!Array.isArray(g) || g.length === 0 || g.length > 10) return false;
+    const strs = (v: unknown) => Array.isArray(v) && v.length > 0 && v.length <= 20
+      && v.every(x => typeof x === 'string' && x.length >= 1 && x.length <= 200);
+    return g.every(e => {
+      if (!e || typeof e !== 'object') return false;
+      const o = e as Record<string, unknown>;
+      return o['action'] === 'git_push' && strs(o['branches']) && strs(o['remotes'])
+        // a bare '*' branch grant would be a blanket push grant
+        && !(o['branches'] as string[]).some(b => /^\*+$/.test(b));
+    });
   }
 
   /**

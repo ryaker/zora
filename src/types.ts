@@ -754,6 +754,23 @@ export interface RoutineConfig {
    * allowedTools, not a prompt hint. Invalid values reject the routine.
    */
   does?: RoutineDoes;
+  /**
+   * Pre-approved scope for this routine's runs (#233). Written by the person who
+   * authors the routine file, so nothing prompts at run time inside it. Only
+   * `git_push` with explicit `branches` and `remotes` is accepted today (other
+   * actions have no constraint matching yet, so a grant would be a blanket); an
+   * invalid entry rejects the routine. Narrow-only: skips the approval prompt, never
+   * policy.toml checks.
+   */
+  grants?: RoutineGrant[];
+}
+
+export interface RoutineGrant {
+  action: 'git_push';
+  /** Branch globs (`*` wildcard) a push may target. */
+  branches: string[];
+  /** Remote names a push may target (URLs never match). */
+  remotes: string[];
 }
 
 export type RoutineDoes = 'act' | 'notify';
