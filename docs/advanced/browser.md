@@ -61,15 +61,19 @@ somewhere it should not.
 
 ## Network rules
 
-The browser runs on Rich's Mac, inside his network, so every request a page
-makes (navigation, redirects, frames, images, fetches, websockets) is checked
-by `src/tools/browser/url-policy.ts`:
+The browser runs on Rich's Mac, inside his network. Chromium sends every
+connection (navigation, each redirect hop, frames, images, fetches,
+websockets) through a local egress proxy, `src/tools/browser/egress-proxy.ts`,
+which resolves the host, refuses private addresses, and connects to the
+address it checked, so DNS rebinding has nothing to swap. Requests are also
+checked up front by `src/tools/browser/url-policy.ts` for a clear reason. The
+rules:
 
 - Only `http`/`https` (plus inline `data:`/`blob:`). No `file:`, `chrome:` or
   `javascript:` URLs.
 - No localhost, private ranges, link-local (cloud metadata), CGNAT/Tailscale,
   `.local`/`.lan`/`.internal` or single-label names, and no public name that
-  resolves to one of those. This keeps pages away from Zora's own dashboard and
+  resolves to one of those, or does not resolve at all. This keeps pages away from Zora's own dashboard and
   the LAN. `[browser] allow_private_hosts` opens named hosts on purpose.
 - `[browser] blocked_domains` for anything else. `policy.toml`'s `[network]
   denied_domains` is added to it, and `denied_domains = ["*"]` (the locked

@@ -184,7 +184,7 @@ in `docs/reviews/2026-08-code-review.md`.
 | Writing a provider | `docs/provider-guide.md` |
 | Runtime safety layer | `docs/advanced/security-runtime.md` |
 | Zora's browser (what asks, network rules, computer use) | `docs/advanced/browser.md` |
-| Architecture decisions | `docs/adr/ADR-001`–`ADR-009` |
+| Architecture decisions | `docs/adr/ADR-001`–`ADR-010` (two files share 009) |
 | Architecture (TOGAF, ontologies) | `docs/architecture/` |
 | Signal channel setup | `docs/SIGNAL_CHANNEL_SETUP.md` |
 | Connectors (Gmail, Drive, Calendar) | `docs/connectors/google-workspace.md` |

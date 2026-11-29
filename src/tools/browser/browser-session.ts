@@ -36,6 +36,7 @@ import {
 } from './classify.js';
 import { snapshotScript, type SnapshotArgs, type SnapshotResult } from './page-snapshot.js';
 import { UrlPolicy } from './url-policy.js';
+import { EgressProxy } from './egress-proxy.js';
 import type { BrowserConfig } from '../../types.js';
 
 const log = createLogger('browser-session');
@@ -101,7 +102,7 @@ export const BROWSER_SETUP_HINT =
   + 'or set [browser] executable_path in ~/.zora/config.toml.';
 
 /** Launch a persistent Chromium on `cfg.profileDir`, trying the configured binary, then Chrome, then bundled Chromium. */
-export async function launchPersistent(cfg: ResolvedBrowserConfig, headless: boolean): Promise<BrowserContext> {
+export async function launchPersistent(cfg: ResolvedBrowserConfig, headless: boolean, proxyUrl?: string): Promise<BrowserContext> {
   let chromium: typeof import('playwright-core').chromium;
   try {
     ({ chromium } = await import('playwright-core'));
@@ -117,6 +118,10 @@ export async function launchPersistent(cfg: ResolvedBrowserConfig, headless: boo
     serviceWorkers: 'block' as const,
     viewport: { width: 1280, height: 900 },
     args: ['--disable-features=Translate,MediaRouter', '--no-default-browser-check'],
+    // #298: every connection goes through the egress proxy, which connects
+    // only to the address it checked. `<-loopback>` stops Chromium exempting
+    // localhost from the proxy, which it otherwise does implicitly.
+    ...(proxyUrl ? { proxy: { server: proxyUrl, bypass: '<-loopback>' } } : {}),
   };
   const attempts: Array<{ label: string; opts: Record<string, unknown> }> = [];
   if (cfg.executablePath) attempts.push({ label: cfg.executablePath, opts: { executablePath: cfg.executablePath } });
@@ -165,12 +170,14 @@ export class BrowserSession implements BrowserTargetResolver {
   private _queue: Promise<unknown> = Promise.resolve();
   private _idleTimer: ReturnType<typeof setTimeout> | undefined;
   private _notes: string[] = [];
-  private readonly _launch: (cfg: ResolvedBrowserConfig, headless: boolean) => Promise<BrowserContext>;
+  private readonly _launch: (cfg: ResolvedBrowserConfig, headless: boolean, proxyUrl?: string) => Promise<BrowserContext>;
+  private readonly _proxy: EgressProxy;
 
   constructor(config: ResolvedBrowserConfig, opts: { urlPolicy?: UrlPolicy; launch?: typeof launchPersistent; register?: boolean } = {}) {
     this.config = config;
     this._urlPolicy = opts.urlPolicy ?? new UrlPolicy({ blockedDomains: config.blockedDomains, allowPrivateHosts: config.allowPrivateHosts });
     this._launch = opts.launch ?? launchPersistent;
+    this._proxy = new EgressProxy({ blockedDomains: config.blockedDomains, allowPrivateHosts: config.allowPrivateHosts });
     if (opts.register !== false) setBrowserTargetResolver(this);
   }
 
@@ -226,7 +233,8 @@ export class BrowserSession implements BrowserTargetResolver {
   private async _ctx(): Promise<BrowserContext> {
     if (this._context) return this._context;
     this._launching ??= (async () => {
-      const ctx = await this._launch(this.config, this.config.headless);
+      const proxyUrl = await this._proxy.start();
+      const ctx = await this._launch(this.config, this.config.headless, proxyUrl);
       await this._guard(ctx);
       ctx.on('close', () => { this._context = undefined; this._page = undefined; this._resetRefs(); });
       ctx.on('page', (p) => this._watchPage(p));
@@ -292,6 +300,7 @@ export class BrowserSession implements BrowserTargetResolver {
     this._page = undefined;
     this._resetRefs();
     if (ctx) await ctx.close().catch((err) => log.warn({ err: String(err) }, 'Browser close failed'));
+    await this._proxy.stop().catch(() => undefined);
   }
 
   /** Stop answering for the hook (shutdown). */

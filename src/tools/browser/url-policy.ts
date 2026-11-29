@@ -5,9 +5,12 @@
  * request `http://localhost:8070` reaches Zora's own dashboard; `192.168.1.1`
  * reaches his router. That is server-side request forgery with a real browser
  * attached, so private, loopback and link-local addresses are refused for every
- * request the page makes (navigation, redirects, frames, fetches, websockets),
- * not only for the URL the model typed. `allow_private_hosts` opens named hosts
- * deliberately.
+ * request the page makes, not only for the URL the model typed.
+ * `allow_private_hosts` opens named hosts deliberately.
+ *
+ * This module is the up-front check (clear reasons, used in `context.route`).
+ * It cannot see redirect hops or the address Chromium finally connects to;
+ * egress-proxy.ts enforces the same rules on the connection itself.
  */
 
 import { lookup } from 'node:dns/promises';
@@ -121,9 +124,11 @@ export class UrlPolicy {
       const bad = addrs.find((a) => isPrivateAddress(a));
       if (bad) verdict = { allowed: false, reason: `${s.host} resolves to a private address (${bad})` };
     } catch {
-      // Unresolvable: the browser's own request will fail the same way. Not
-      // cached, so a transient DNS error does not stick.
-      return { allowed: true };
+      // Fail closed (review of #302): Chromium's resolver is not ours, so
+      // "our lookup failed" says nothing about where the browser would go.
+      // Not cached, so a transient DNS error does not stick. The egress proxy
+      // is the real enforcement; this check gives the model a clear reason.
+      return { allowed: false, reason: `could not resolve ${s.host}` };
     }
     this._cache.set(s.host, { verdict, at: Date.now() });
     return verdict;

@@ -117,7 +117,11 @@ const HARMLESS_OBJECTS = new Set(['in', 'out', 'cookies', 'cookie', 'all', 'dial
 const CANCEL_OBJECTS = new Set(['subscription', 'membership', 'order', 'account', 'plan', 'booking', 'reservation', 'trial', 'service']);
 
 /** Field names a password or one-time code goes into. */
-const CREDENTIAL_FIELD = /(pass(word|wd|code|phrase)?|pwd|pin|otp|totp|2fa|mfa|one[-_ ]?time|verification[-_ ]?code|security[-_ ]?code|secret)/i;
+// Matched on whole words (review of #302): as substrings, `pin` matched
+// "shipping" and `pass` matched "passenger", putting ordinary fields on the
+// never list.
+const CREDENTIAL_WORDS = new Set(['password', 'passwd', 'pass', 'pwd', 'pw', 'pin', 'passcode', 'passphrase', 'otp', 'totp', 'hotp', '2fa', 'mfa', 'secret']);
+const CREDENTIAL_PHRASES = /(^| )(one ?time ?(code|password|pin)|verification code|security code|auth(entication)? code)( |$)/;
 const CARD_FIELD = /(card[-_ ]?(number|num|no)|cc[-_ ]?(num|number|no)|ccnum|cvv|cvc|csc|expir|iban|routing[-_ ]?number|account[-_ ]?number|sort[-_ ]?code|swift|bic)/i;
 const SEARCH_FIELD = /(^|[-_ ])(q|query|search|keywords?|find|s)($|[-_ ])/i;
 
@@ -153,6 +157,15 @@ export function classifyLabel(label: string): BrowserActionKey | null {
   return null;
 }
 
+/** `newPassword`, `user_pin`, `one-time-code` → lowercase words. */
+function fieldWords(parts: Array<string | undefined>): string[] {
+  return parts.filter(Boolean).join(' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
 function fieldText(el: BrowserElementMeta): string {
   return [el.type, el.autocomplete, el.name, el.id, el.placeholder, el.label].filter(Boolean).join(' ');
 }
@@ -161,9 +174,10 @@ export function isCredentialField(el: BrowserElementMeta): boolean {
   if (el.type === 'password') return true;
   const ac = el.autocomplete ?? '';
   if (/(current|new)-password|one-time-code/.test(ac)) return true;
-  return CREDENTIAL_FIELD.test([el.name, el.id, el.autocomplete, el.placeholder].filter(Boolean).join(' '))
-    // A search box labelled "Search passwords" is not a password field.
-    && el.type !== 'search';
+  // A search box labelled "Search passwords" is not a password field.
+  if (el.type === 'search') return false;
+  const words = fieldWords([el.name, el.id, el.autocomplete, el.placeholder]);
+  return words.some((w) => CREDENTIAL_WORDS.has(w)) || CREDENTIAL_PHRASES.test(words.join(' '));
 }
 
 export function isCardField(el: BrowserElementMeta): boolean {

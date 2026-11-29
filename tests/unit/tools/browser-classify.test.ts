@@ -72,6 +72,14 @@ describe('classifyType', () => {
     expect(classifyType(el({ tag: 'input', type: 'text', id: 'verification-code' }), true)).toBe('credential_entry');
   });
 
+  it('words inside ordinary field names do not count (review of #302)', () => {
+    for (const name of ['shipping_address', 'passenger_name', 'compass', 'opinion', 'footprint', 'spinner', 'passport_number']) {
+      expect(classifyType(el({ tag: 'input', type: 'text', name }), false), name).toBe('browser_input');
+    }
+    expect(classifyType(el({ tag: 'input', type: 'text', name: 'newPassword' }), false)).toBe('credential_entry');
+    expect(classifyType(el({ tag: 'input', type: 'tel', id: 'card-pin' }), false)).toBe('credential_entry');
+  });
+
   it('a search box called "search passwords" is not a password field', () => {
     expect(classifyType(el({ tag: 'input', type: 'search', name: 'password-search' }), true)).toBe('browse');
   });
