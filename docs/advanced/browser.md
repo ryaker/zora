@@ -59,6 +59,19 @@ clicked, and a page can lie about its own elements. Both only affect that site;
 the controls above are about Zora not being steered into acting as Rich
 somewhere it should not.
 
+### When the task drifts
+
+Under `drift_blocking_mode = "strict"`, a call that strays from the task's
+goal is denied unless it only reads. For the browser, reading the current
+page, scrolling, going back and following a link (or other unasked click) on
+a page Zora read all still run. Opening a URL is different: the model writes
+the URL, and the query, the path or a subdomain of a site an attacker runs can
+carry out whatever Zora has read. So on a drifting task `browser_open` runs
+unasked only when the URL is a link on a page Zora already read, or its site
+is named in the task (`example.com` or `www.example.com`). Any other open asks
+in Slack or Signal and shows the full URL; with no approval channel it is
+denied.
+
 ## Network rules
 
 The browser runs on Rich's Mac, inside his network. Chromium sends every
@@ -111,7 +124,7 @@ by default; the browser process starts only when a tool is called.
 ### Using it from Slack or Signal
 
 Channel tasks get only the tools their capability set lists. Add the browser to
-your role in `~/.zora/channel-policy.toml`:
+your role in `~/.zora/config/channel-policy.toml`:
 
 ```toml
 [capability_sets.trusted_admin]

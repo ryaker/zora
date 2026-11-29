@@ -252,6 +252,64 @@ function hostOf(url: string | undefined): string {
   try { return new URL(url).host || url; } catch { return 'the current page'; }
 }
 
+/** Browser actions that never ask: navigation, form input, ordinary clicks. */
+const NON_ASKING: readonly BrowserActionKey[] = ['browse', 'browser_input', 'browser_click'];
+
+/**
+ * #298: for strict goal-drift mode. A browser call that the scorer lets run
+ * unasked is navigation, not an action as Rich, so drift does not deny it.
+ * Anything that asks still asks. Read-only: records no authorisation.
+ */
+export function isDriftSafeBrowserCall(tool: string, args: Record<string, unknown> | undefined): boolean {
+  // Typed text is model-composed and the page can send it anywhere (review of
+  // #305), so typing is not a drift-safe read. Clicks and choices are on
+  // page-authored elements.
+  const name = zoraBrowserToolName(tool);
+  if (name !== 'browser_click' && name !== 'browser_select') return false;
+  const c = classifyBrowserCall(tool, args, { record: false });
+  return c !== undefined && NON_ASKING.includes(c.action);
+}
+
+/**
+ * #298 (review of #305): may a drifting `browser_open` run unasked?
+ *
+ * The URL of an open is composed by the model, and the path or subdomain of a
+ * host the attacker runs carries data as well as a query string does
+ * (`https://attacker.example/<secret>/`, `https://<secret>.attacker.example/`).
+ * Strict drift is the case where the goal may have been hijacked, so an open
+ * runs unasked only when the URL is not the model's own composition:
+ *   - it is a link already on a page Zora read (page-authored, like a click;
+ *     a page cannot know what Zora read, and typing is drift-gated), or
+ *   - its host is named in the task's goal (Rich's or the trusted sender's
+ *     words), as `example.com` or `www.example.com`.
+ * Host history is deliberately not enough: an injected page's own host is in
+ * the history, and its path is exactly the leak.
+ * Anything else asks (policy-engine.ts), or is denied without an approval path.
+ */
+export function isDriftExemptBrowserOpen(tool: string, args: Record<string, unknown> | undefined, mandate: string | undefined): boolean {
+  if (zoraBrowserToolName(tool) !== 'browser_open') return false;
+  const raw = args?.['url'];
+  if (typeof raw !== 'string') return false;
+  let url: URL;
+  try { url = new URL(raw.trim()); } catch { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (resolver?.seenLink?.(url.href) === true) return true;
+  return mandate !== undefined && namedHosts(mandate).has(bareHost(url.hostname));
+}
+
+function bareHost(host: string): string {
+  return host.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
+}
+
+/** Hostnames written in the goal text, `www.` stripped. Needs a dot and a letter TLD. */
+export function namedHosts(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.toLowerCase().matchAll(/(?:^|[^a-z0-9.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})(?![a-z0-9-])/g)) {
+    out.add(bareHost(m[1]!));
+  }
+  return out;
+}
+
 // ── Hook seam ────────────────────────────────────────────────────────────────
 
 /**
@@ -267,6 +325,12 @@ export interface BrowserTargetResolver {
    * the check and the click, or a call path that skipped the chain, fails closed.
    */
   noteAuthorized(tool: string, ref: number, action: BrowserActionKey): void;
+  /**
+   * #298: was this exact URL a link (or the address) of a page Zora read in
+   * this browser session? Lets strict drift tell a page-authored URL from one
+   * the model composed.
+   */
+  seenLink?(url: string): boolean;
 }
 
 let resolver: BrowserTargetResolver | undefined;
@@ -299,6 +363,7 @@ function refArg(args: Record<string, unknown> | undefined): number | undefined {
 export function classifyBrowserCall(
   tool: string,
   args: Record<string, unknown> | undefined,
+  opts: { record?: boolean } = {},
 ): BrowserClassification | undefined {
   const name = zoraBrowserToolName(tool);
   if (!name) return undefined;
@@ -334,7 +399,7 @@ export function classifyBrowserCall(
   // keys) anything beyond reading is a credential change, which Zora hands
   // back to Richard. Matched on the URL, never on page text.
   if (action !== 'browse' && isSecuritySettingsUrl(pageUrl)) action = 'credential_change';
-  resolver?.noteAuthorized(name, ref, action);
+  if (opts.record !== false) resolver?.noteAuthorized(name, ref, action);
   const label = cleanLabel(meta.label) || `${meta.tag} #${meta.ref}`;
   return { action, detail: `${verb} "${label}" on ${hostOf(pageUrl)}` };
 }

@@ -157,6 +157,16 @@ export interface PageView {
   notes: string[];
 }
 
+const MAX_SEEN_LINKS = 5000;
+
+/** Canonical http(s) form of a link, so `HTTPS://Example.com` and `https://example.com/` compare equal. */
+function normalizeLink(raw: string): string | undefined {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : undefined;
+  } catch { return undefined; }
+}
+
 export class BrowserSession implements BrowserTargetResolver {
   readonly config: ResolvedBrowserConfig;
   private readonly _urlPolicy: UrlPolicy;
@@ -167,6 +177,8 @@ export class BrowserSession implements BrowserTargetResolver {
   private _refsUrl = '';
   private _generation = 0;
   private _authorized = new Map<string, AuthorizedEntry[]>();
+  /** #298: links and addresses of pages read this session, for strict drift. Insertion-ordered, capped. */
+  private _seenLinks = new Set<string>();
   private _queue: Promise<unknown> = Promise.resolve();
   private _idleTimer: ReturnType<typeof setTimeout> | undefined;
   private _notes: string[] = [];
@@ -186,6 +198,21 @@ export class BrowserSession implements BrowserTargetResolver {
   lookup(ref: number): { meta: BrowserElementMeta; pageUrl: string } | undefined {
     const meta = this._refs.get(ref);
     return meta ? { meta, pageUrl: this._refsUrl } : undefined;
+  }
+
+  seenLink(url: string): boolean {
+    return this._seenLinks.has(normalizeLink(url) ?? '');
+  }
+
+  private _noteSeen(raw: string | undefined): void {
+    const href = raw ? normalizeLink(raw) : undefined;
+    if (!href) return;
+    this._seenLinks.delete(href);
+    this._seenLinks.add(href);
+    if (this._seenLinks.size > MAX_SEEN_LINKS) {
+      const oldest = this._seenLinks.values().next().value;
+      if (oldest !== undefined) this._seenLinks.delete(oldest);
+    }
   }
 
   noteAuthorized(tool: string, ref: number, action: BrowserActionKey): void {
@@ -299,6 +326,7 @@ export class BrowserSession implements BrowserTargetResolver {
     this._context = undefined;
     this._page = undefined;
     this._resetRefs();
+    this._seenLinks.clear();
     if (ctx) await ctx.close().catch((err) => log.warn({ err: String(err) }, 'Browser close failed'));
     await this._proxy.stop().catch(() => undefined);
   }
@@ -324,8 +352,12 @@ export class BrowserSession implements BrowserTargetResolver {
       });
     }
     this._resetRefs();
-    for (const m of snap.elements) this._refs.set(m.ref, m);
+    for (const m of snap.elements) {
+      this._refs.set(m.ref, m);
+      if (m.tag === 'a') this._noteSeen(m.href);
+    }
     this._refsUrl = page.url();
+    this._noteSeen(this._refsUrl);
     const notes = this._notes.splice(0);
     return { url: page.url(), title: await page.title().catch(() => ''), text: snap.text, elementCount: snap.elements.length, truncated: snap.truncated, notes };
   }

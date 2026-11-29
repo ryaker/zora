@@ -95,7 +95,7 @@ requests read-only scopes and disables write tools).
 ### 5. Let your Slack identity use it
 
 Channel tasks only get the tools their capability set lists. In
-`~/.zora/channel-policy.toml`, add the whole connector and the transcription
+`~/.zora/config/channel-policy.toml`, add the whole connector and the transcription
 tool to the role your Slack user has:
 
 ```toml
