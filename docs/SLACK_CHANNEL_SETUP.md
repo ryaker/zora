@@ -53,6 +53,25 @@ because even `git status` can run commands from a repository's own config. Polic
 allowed commands and denied paths still apply. Set `read_commands = false` in a
 capability set to turn this off.
 
+### Tools the owner gets without listing them (#318)
+
+`trusted_admin` and `trusted_user` also get Zora's safe-by-default tools, so a
+new one works from Slack without editing this file:
+
+- reads: `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`;
+- `check_permissions`, `request_permissions`;
+- memory: `memory_search`, `recall_context`, `graph_recall`, `memory_save`;
+- the browser: every `browser_*` tool;
+- `transcribe_audio`;
+- every tool on a connector configured under `[mcp.servers]` in `config.toml`.
+
+This only makes them reachable. Risky browser clicks, connector sends and
+deletes still ask through the approval prompt. The never list still refuses,
+and PolicyEngine's denied paths still apply. Writes and `bash` still need
+listing in `tools`, with `destructive_ops = true`. Set `owner_defaults = false`
+in a capability set to use only its `tools` list. Set `owner_defaults = true`
+to give these tools to a role with another name.
+
 ## Behaviour
 
 - DMs are answered; channel messages are answered only when Zora is @mentioned (reply goes in the thread).

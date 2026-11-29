@@ -10,15 +10,27 @@ import { toolFilterMatches, DESTRUCTIVE_TOOL_NAMES, SHELL_TOOL_ALIASES } from '.
 import { isChannelReadCommand } from '../security/shell-validator.js';
 import { withChannelBaseline, channelDenialMessage } from './channel-tool-access.js';
 import { channelReadCommandsAllowed } from './channel-manager.js';
+import { ownerDefaultsApply, isOwnerDefaultTool } from './owner-defaults.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('channel-tool-gate');
 
 type CanUseTool = NonNullable<TaskContext['canUseTool']>;
 
-export function buildChannelCanUseTool(capability: CapabilitySet, existingCanUseTool?: CanUseTool): CanUseTool {
+export interface ChannelGateOptions {
+  /** #318: `[mcp.servers]` names from config.toml, for owner defaults. */
+  connectorServers?: readonly string[];
+}
+
+export function buildChannelCanUseTool(
+  capability: CapabilitySet,
+  existingCanUseTool?: CanUseTool,
+  options: ChannelGateOptions = {},
+): CanUseTool {
   const allowedTools = withChannelBaseline(capability.allowedTools);
   const readCommands = channelReadCommandsAllowed(capability);
+  const ownerDefaults = ownerDefaultsApply(capability);
+  const connectors = options.connectorServers ?? [];
   return async (toolName, input, opts) => {
     // #284: a read-only command (ls, cat, grep, find, …) from a
     // trusted sender skips the channel allowlist and the destructive-op
@@ -38,7 +50,11 @@ export function buildChannelCanUseTool(capability: CapabilitySet, existingCanUse
     // one did not exist yet. It happened to be right; the identical
     // improvisations in RateLimitHook and IrreversibilityScorerHook were
     // not. One normaliser, used everywhere, is the whole point.
-    if (!toolFilterMatches(allowedTools, toolName)) {
+    // #318: the owner's role also gets the shipped safe-by-default tools, so
+    // a new tool works from Slack without hand-editing channel-policy.toml.
+    // Only reachability widens: the destructive-op gate below, PolicyEngine,
+    // the approval queue and the never list all still apply.
+    if (!toolFilterMatches(allowedTools, toolName) && !(ownerDefaults && isOwnerDefaultTool(toolName, connectors))) {
       log.warn(
         { tool: toolName, channelId: capability.channelId, role: capability.role },
         'Tool blocked by channel capability set'

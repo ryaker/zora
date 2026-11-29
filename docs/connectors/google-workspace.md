@@ -94,9 +94,11 @@ requests read-only scopes and disables write tools).
 
 ### 5. Let your Slack identity use it
 
-Channel tasks only get the tools their capability set lists. In
-`~/.zora/config/channel-policy.toml`, add the whole connector and the transcription
-tool to the role your Slack user has:
+If your Slack user's role is `trusted_admin` or `trusted_user`, there's nothing
+to do: those roles get every configured connector and `transcribe_audio`
+without listing them (#318), and sends and deletes still ask. For any other
+role, add the whole connector and the transcription tool in
+`~/.zora/config/channel-policy.toml`:
 
 ```toml
 [capability_sets.trusted_user]

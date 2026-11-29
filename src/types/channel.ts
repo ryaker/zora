@@ -48,6 +48,12 @@ export interface CapabilitySet {
    * Unset = on for trusted_admin / trusted_user, off for any other role.
    */
   readCommands?: boolean;
+  /**
+   * #318: add the owner defaults (OWNER_DEFAULT_TOOLS plus configured
+   * connectors) to allowedTools. Unset = on for trusted_admin / trusted_user,
+   * off for any other role.
+   */
+  ownerDefaults?: boolean;
   paramConstraints?: {
     // Optional per-tool constraints (Tenuo-inspired)
     bash?: { commandAllowlist?: string[]; commandBlocklist?: string[] };
