@@ -196,6 +196,9 @@ export async function placeSkillDir(srcDir: string, targetBase: string, dirName:
     await fs.rm(stagingPath, { recursive: true, force: true });
     throw err;
   }
-  await fs.rm(backupPath, { recursive: true, force: true });
+  // #297 review: the swap has succeeded, so a failed cleanup must not
+  // report failure (the caller would roll back the lock entry and leave the
+  // new files without one). The leftover backup is removed on the next install.
+  await fs.rm(backupPath, { recursive: true, force: true }).catch(() => {});
   return installPath;
 }

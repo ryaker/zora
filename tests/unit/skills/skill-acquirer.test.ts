@@ -195,3 +195,29 @@ describe('cross-process lock recovery (#297 review)', () => {
     expect(Object.keys(await lock.load()).sort()).toEqual(['notes', 'other']);
   });
 });
+
+describe('placement cleanup (#297 review)', () => {
+  it('a failed backup cleanup after a successful swap still reports success', async () => {
+    const { placeSkillDir } = await import('../../../src/skills/skill-installer.js');
+    const base = path.join(tmp, 'base');
+    const src = path.join(tmp, 'src');
+    await fs.mkdir(path.join(base, 'notes'), { recursive: true });
+    await fs.writeFile(path.join(base, 'notes', 'SKILL.md'), 'old');
+    await fs.mkdir(src, { recursive: true });
+    await fs.writeFile(path.join(src, 'SKILL.md'), 'new');
+    const realRm = fs.rm;
+    const spy = vi.spyOn(fs, 'rm').mockImplementation(async (p, o) => {
+      if (String(p).endsWith('.notes.previous') && (await fs.stat(path.join(base, 'notes')).then(() => true, () => false))
+        && (await fs.readFile(path.join(base, 'notes', 'SKILL.md'), 'utf-8').catch(() => '')) === 'new') {
+        throw new Error('EBUSY');
+      }
+      return realRm(p, o);
+    });
+    try {
+      await expect(placeSkillDir(src, base, 'notes')).resolves.toBe(path.join(base, 'notes'));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readFile(path.join(base, 'notes', 'SKILL.md'), 'utf-8')).toBe('new');
+  });
+});
