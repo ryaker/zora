@@ -32,6 +32,7 @@ import { registerAuditCommands } from './audit-commands.js';
 import { registerEditCommands } from './edit-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerSteerCommands } from './steer-commands.js';
+import { registerSessionCommands } from './session-commands.js';
 import { registerSkillCommands } from './skill-commands.js';
 import { registerSubagentCommands } from './subagent-commands.js';
 import { registerHookCommands } from './hook-commands.js';
@@ -551,6 +552,7 @@ registerAuditCommands(
 registerEditCommands(program, configDir);
 registerTeamCommands(program, configDir);
 registerSteerCommands(program, configDir);
+registerSessionCommands(program, configDir);
 registerSkillCommands(program);
 registerSubagentCommands(program);
 registerHookCommands(program, configDir);
