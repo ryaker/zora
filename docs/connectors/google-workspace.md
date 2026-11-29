@@ -24,7 +24,7 @@ the operation argument they are given (#279):
 |---|---|---|
 | Read, search, list | reading mail, listing events, `get_drive_file_content` | No |
 | Draft, label, create or update an event, edit a doc | `draft_gmail_message`, `manage_event` creating an event | No |
-| Send as you, reply, forward, share, invite | `send_gmail_message` | Yes, by Slack DM |
+| Send as you, reply, forward, share, invite | `send_gmail_message`, `manage_drive_access` granting access, `set_drive_file_permissions`, `manage_event` with attendees (unless `send_updates = "none"`) or answering an invite, a Gmail filter that forwards | Yes, by Slack DM |
 | Delete or trash | any `delete_*`/`trash_*` tool, or `manage_event` asked to delete | Yes |
 | Change a password or move money | — | Never, even with approval |
 

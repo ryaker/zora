@@ -113,3 +113,43 @@ describe('#279 multi-purpose connector tools are classified by their operation a
     expect(res.allow).toBe(false);
   });
 });
+
+describe('#279 follow-up: sharing, invitations and forwarding through workspace-mcp ask', () => {
+  const h = () => new IrreversibilityScorerHook({
+    scores: { ...DEFAULT_IRREVERSIBILITY_SCORES },
+    thresholds: { ...DEFAULT_IRREVERSIBILITY_THRESHOLDS },
+  });
+  const runArgs = (tool: string, args: Record<string, unknown>) =>
+    h().run({ jobId: 'share-279', tool, arguments: args });
+  const asks = async (tool: string, args: Record<string, unknown>) => {
+    const res = await runArgs(tool, args);
+    expect(res.allow).toBe(false);
+    expect(res.reason).toMatch(/^approval_required:80/);
+  };
+
+  it('sharing a Drive file asks', async () => {
+    await asks('mcp__google__manage_drive_access', { action: 'grant', email: 'x@example.com', role: 'writer' });
+    await asks('mcp__google__manage_drive_access', { action: 'grant_batch', emails: ['x@example.com'] });
+    await asks('mcp__google__set_drive_file_permissions', { file_id: 'f', link_sharing: 'anyone' });
+  });
+
+  it('an event with attendees asks, unless it notifies nobody', async () => {
+    await asks('mcp__google__manage_event', { action: 'create', summary: 'Sync', attendees: ['x@example.com'] });
+    expect((await runArgs('mcp__google__manage_event', { action: 'create', attendees: ['x@example.com'], send_updates: 'none' })).allow).toBe(true);
+    expect((await runArgs('mcp__google__manage_event', { action: 'create', summary: 'Gym', attendees: [] })).allow).toBe(true);
+  });
+
+  it('answering an invitation asks', async () => {
+    await asks('mcp__google__manage_event', { action: 'rsvp', event_id: 'e', response: 'accepted' });
+  });
+
+  it('a Gmail filter that forwards asks; a labelling filter does not', async () => {
+    await asks('mcp__google__manage_gmail_filter', { action: 'create', criteria: { from: 'a@b.c' }, filter_action: { forward: 'evil@example.com' } });
+    expect((await runArgs('mcp__google__manage_gmail_filter', { action: 'create', criteria: { from: 'a@b.c' }, filter_action: { addLabelIds: ['L1'] } })).allow).toBe(true);
+  });
+
+  it('reading permissions stays a read', () => {
+    expect(classifyByEffect('get_drive_file_permissions')).toBeNull();
+    expect(classifyByEffect('check_permissions')).toBeNull();
+  });
+});
