@@ -41,7 +41,7 @@ import {
 } from './policy-serializer.js';
 import { createLogger } from '../utils/logger.js';
 import { normalizeToolName, toolFilterMatches, isDriftSafeRead } from './tool-names.js';
-import { isDriftSafeBrowserCall } from '../tools/browser/classify.js';
+import { isDriftSafeBrowserCall, isDriftExemptBrowserOpen, zoraBrowserToolName } from '../tools/browser/classify.js';
 
 const log = createLogger('policy-engine');
 
@@ -810,15 +810,35 @@ export class PolicyEngine {
               // what it found is gated on its own.
               // #298: the same for Zora's browser (reading, and clicks that run
               // unasked) and connector reads. Clicks that ask still ask.
+              const mandate = this._intentCapsuleManager.getActiveCapsule()?.mandate;
               const readOnly = driftAction === 'unknown'
-                && (isDriftSafeRead(toolName, input) || isDriftSafeBrowserCall(toolName, input));
+                && (isDriftSafeRead(toolName, input) || isDriftSafeBrowserCall(toolName, input)
+                  || isDriftExemptBrowserOpen(toolName, input, mandate));
               // A call Richard approved moments ago in the PreToolUse gate (it
               // runs before this) has his yes; drift must not undo it. This is
               // a record of an approval, not a prediction, so a path that
               // skipped the gate gets no exemption.
               const approved = !readOnly && this._approvalGated?.(toolName, input) === true;
               const destructive = !readOnly && !approved && ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
-              if (destructive) {
+              // #298 (review of #305): opening a URL the model composed, off
+              // the goal, is how a hijacked Zora would send what it read out
+              // (in the query, the path or a subdomain). Not a hard deny, so
+              // "open Hacker News" still works: Richard sees the exact URL and
+              // says yes or no. Score 85 is above blanketMaxScore, so a blanket
+              // allow never answers it. No approval path → deny, as before.
+              if (destructive && zoraBrowserToolName(toolName) === 'browser_open' && this._approvalQueue?.isEnabled()) {
+                const url = typeof input['url'] === 'string' ? input['url'] : '';
+                const ok = await this._approvalQueue.request({
+                  action: 'browse_off_goal',
+                  score: 85,
+                  jobId: this._sessionId ?? 'unknown',
+                  tool: toolName,
+                  detail: `open ${url.slice(0, 300)} (not a link on a page Zora read, and not a site the task named)`,
+                });
+                if (!ok) {
+                  return { behavior: 'deny' as const, message: `Goal drift: opening ${url.slice(0, 200)} was not approved` };
+                }
+              } else if (destructive) {
                 log.warn({ sessionId: this._sessionId, driftAction, reason: driftResult.reason }, 'Goal drift blocked (strict mode)');
                 return { behavior: 'deny' as const, message: `Goal drift blocked (strict mode): ${driftResult.reason}` };
               }

@@ -205,10 +205,9 @@ export const DRIFT_SAFE_READ_TOOLS = [
   // #298: the agent's own permission view; it was denied as drift in Rich's
   // live test, which left Zora unable even to explain what it could do.
   'check_permissions',
-  // #298: Zora's browser, reading only. Rich's first live test ("open Hacker
-  // News") was denied as drift because a URL shares few words with the goal.
-  // Opening a page changes nothing; clicks are judged per element (below).
-  'browser_open',
+  // #298: Zora's browser, reading the page it is on. browser_open is not here:
+  // its URL is model-composed and can carry data out, so strict drift judges
+  // it separately (isDriftExemptBrowserOpen in tools/browser/classify.ts).
   'browser_read',
   'browser_scroll',
   'browser_back',
@@ -216,24 +215,12 @@ export const DRIFT_SAFE_READ_TOOLS = [
   'browser_close',
 ] as const;
 
-export function isDriftSafeRead(tool: string, input?: Record<string, unknown>): boolean {
+export function isDriftSafeRead(tool: string, _input?: Record<string, unknown>): boolean {
   if (toolFilterMatches(DRIFT_SAFE_READ_TOOLS, tool)) {
     const pinned = !tool.includes('__') || toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
-    if (!pinned) return false;
-    // #298 (review): a URL the model composes is the one way a read sends
-    // data out — `?q=<what it read>`. A drifting browser_open is a read only
-    // without a query string or fragment. Links already on a page are
-    // page-authored and are judged per element instead.
-    if (normalizeToolName(tool) === 'browser_open') return !urlCarriesData(input?.['url']);
-    return true;
+    return pinned;
   }
   return isConnectorRead(tool);
-}
-
-function urlCarriesData(raw: unknown): boolean {
-  if (typeof raw !== 'string') return true;
-  const s = raw.trim();
-  return s.includes('?') || s.includes('#') || s.length > 300;
 }
 
 /**
