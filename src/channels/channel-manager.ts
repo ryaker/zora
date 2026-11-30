@@ -10,7 +10,7 @@
  */
 
 import { ChannelMessage } from '../types/channel.js';
-import { IChannelAdapter } from './channel-adapter.js';
+import type { ApprovalAction, IChannelAdapter } from './channel-adapter.js';
 import { ChannelPolicyGate } from './channel-policy-gate.js';
 import { CapabilityResolver } from './capability-resolver.js';
 import { QuarantineProcessor } from './quarantine-processor.js';
@@ -83,6 +83,7 @@ export class ChannelManager {
     adapter.onMessage(async (msg) => {
       await this.handleMessage(adapter, msg);
     });
+    adapter.onApprovalAction?.((action) => this.handleApprovalAction(adapter, action));
 
     log.info({ adapter: adapter.name }, 'Channel adapter registered');
   }
@@ -124,6 +125,39 @@ export class ChannelManager {
    */
   setApprovalBridge(bridge: ChannelApprovalBridge): void {
     this._approvals = bridge;
+  }
+
+  /**
+   * #327: an approval button press. Same order as a typed approval: the
+   * policy gate first, then the bridge, which checks the presser against the
+   * approver list and the token against what is waiting. Never reaches an LLM.
+   * Returns the line the adapter shows in place of the buttons.
+   */
+  async handleApprovalAction(adapter: IChannelAdapter, action: ApprovalAction): Promise<string> {
+    const sender = action.fromId;
+    let result: { accepted: boolean; text: string } = { accepted: false, text: '⛔ Approvals are not available.' };
+    try {
+      if (!this._approvals) {
+        // fall through with the refusal above
+      } else if (!(await this._gate.canIntake(sender, action.channelId))) {
+        log.warn({ sender, adapter: adapter.name }, 'Approval button denied by policy gate');
+        result = { accepted: false, text: '⛔ You are not an approver for this Zora.' };
+      } else {
+        result = await this._approvals.handleAction(adapter.name, sender, action.token, action.decision);
+      }
+    } catch (err) {
+      log.error({ errName: err instanceof Error ? err.name : typeof err }, 'Approval button failed — nothing approved');
+      result = { accepted: false, text: '⚠️ Something went wrong, so nothing was approved. Reply *yes* or *no* instead.' };
+    }
+    await this._audit?.append({
+      adapter: adapter.name,
+      sender,
+      channelId: action.channelId,
+      action: 'approval_reply',
+      status: result.accepted ? 'ok' : 'blocked',
+      metadata: { via: 'button', decision: action.decision },
+    });
+    return result.text;
   }
 
   /** All registered adapters — the approval bridge broadcasts over these. */

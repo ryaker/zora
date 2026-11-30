@@ -164,20 +164,22 @@ of an environment variable, which is the same indirection by another spelling.
 `[approval]` reads `enabled` and `timeout_s`. There is no `channel` key —
 delivery goes to whichever gateway is configured.
 
-When an action is flagged, you receive:
+When an action is flagged, the approvers get a direct message (#327):
 
 ```
-⚠️ Zora Action Approval Required
-Action: git_push (origin main)
-Risk: 70/100 (high)
-Task: "update deployment scripts"
-Token: ZORA-A8F2
+⚠️ Zora needs your OK
+What: open https://example.com/ (not a link on a page Zora read)
+Tool: mcp__zora-tools__browser_open · Risk 85/100 (high) · Task: browse_off_goal
+Job: session_1796014198479 · Token: ZORA-F9T7
 
-Reply: /approve ZORA-A8F2 allow
-       /approve ZORA-A8F2 deny
-       /approve ZORA-A8F2 allow-30m
-       /approve ZORA-A8F2 allow-session
+Reply yes to allow once, no to block, or yes session to also allow this
+tool's lower-risk uses (under 65) for the rest of the job. If several are waiting, add the code: yes F9T7.
+Expires at 6:32 AM (30 minutes).
 ```
+
+On Slack the same question carries buttons (Allow once / Allow + job /
+Deny); see `docs/SLACK_CHANNEL_SETUP.md`. `yes 30m` and the full form
+`approve ZORA-F9T7 allow|deny|allow-30m|allow-session` also work.
 
 **Approval scopes:**
 
@@ -188,7 +190,7 @@ Reply: /approve ZORA-A8F2 allow
 | `allow-30m` | Approve all matching actions for the next 30 minutes |
 | `allow-session` | Approve this action type for the rest of the session |
 
-If you don't respond within `timeout_s` seconds (default 300), the action is auto-denied.
+If you don't respond within `timeout_s` seconds (default 1800), the action is auto-denied.
 
 `allow-30m` and `allow-session` carry a score ceiling — actions scoring above it
 still require individual approval even inside the granted window.

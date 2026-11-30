@@ -32,7 +32,7 @@ describe('allow-rule replies (#308)', () => {
     const h = setup();
     const first = h.canUse('Bash', push('git push origin agent/x'), { signal });
     await vi.waitFor(() => expect(h.msg()).not.toBe(''));
-    expect(h.msg()).toContain('allow-rule');
+    expect(h.msg()).toContain('*yes rule*'); // #327: the one-word form of allow-rule
     expect(h.msg()).toContain('git push to origin: agent/x');
     h.queue.handleReply(h.token(), 'allow-rule');
     expect((await first).behavior).toBe('allow');

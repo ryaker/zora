@@ -9,7 +9,36 @@ Messages go through the same ChannelManager pipeline as Signal/Telegram: identit
 2. Bot scopes: `app_mentions:read`, `chat:write`, `im:history`, `im:read`, `im:write`.
 3. Subscribe to bot events: `app_mention`, `message.im`.
 4. Install to the workspace (`xoxb-…`) and invite the bot to `#zora-agents`.
-5. Optional: to reply in a thread Zora answered without mentioning her again, add the scope `channels:history` (and `groups:history` for private channels) and the event `message.channels` (`message.groups`), then reinstall. Zora still ignores every other channel message.
+5. **Interactivity & Shortcuts → Interactivity: On** (#327). Under Socket Mode there is no Request URL to fill in; just turn it on and save. This makes the Allow / Deny buttons on approval questions work. Without it Slack shows an error when a button is pressed, and a typed `yes` / `no` still works.
+6. Optional: to reply in a thread Zora answered without mentioning her again, add the scope `channels:history` (and `groups:history` for private channels) and the event `message.channels` (`message.groups`), then reinstall. Zora still ignores every other channel message.
+
+## Approvals (#327)
+
+When Zora needs your OK she sends you a DM that says what she wants to do,
+with buttons: **Allow once**, **Allow + job** (this action, plus later uses of
+the same tool in this job that score below the approval threshold; anything as
+risky as this one still asks), **Allow + rule** when the action offers one,
+and **Deny**. One
+tap answers; the buttons are then replaced with what you chose.
+
+You can also type a single word in the DM, which works the same on Signal and
+Telegram: `yes`, `no`, `yes session`, `yes 30m`. If more than one request is
+waiting, add the four-letter code from the question (`yes F9T7`); a bare `yes`
+then gets a list instead of approving anything. With nothing waiting, `yes` is
+an ordinary message. If a request expired unanswered in the last 10 minutes, a
+bare `yes` also asks for the code, so a late answer to the old request can't
+approve a newer one you haven't read (`no` still works bare). One limit: if a
+request is waiting while Zora also asks you something else in the same DM, a
+bare `yes` goes to the request; use the code, or the buttons, when both are
+open. The old `approve ZORA-F9T7 allow` form still works.
+
+Why this is no weaker than typing the token: the token was printed in the same
+DM, so copying it proved only that you could read your own DM. What matters is
+who answers and what the answer applies to. A button press reaches Zora as a
+Slack interaction event carrying your user ID, which text in a web page or an
+email cannot produce; a typed reply is accepted only in a DM from an approver,
+only while a request is waiting, and only for that one request. Neither ever
+reaches the model.
 
 ## Conversations
 

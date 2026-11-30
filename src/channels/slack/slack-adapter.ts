@@ -18,6 +18,13 @@
  * addressed with. When a thread reply also mentions Zora, `message` and
  * `app_mention` both fire; the seen-set below runs it once.
  *
+ * #327: approval questions carry Block Kit buttons (Allow once / Allow for
+ * this job / Deny). A press arrives as an `interactive` envelope on the same
+ * Socket Mode connection; the presser is `body.user.id` as Slack reports it.
+ * This needs Interactivity turned on in the Slack app settings (no request
+ * URL under Socket Mode). Without it Slack refuses the press on the client,
+ * and a typed "yes" / "no" still works.
+ *
  * Credentials (bot token xoxb-…, app token xapp-…) are never read here; the
  * caller passes them in. Under OneCLI they are placeholders and the gateway
  * injects the real tokens; if HTTPS_PROXY is set the SDK clients route through
@@ -29,7 +36,8 @@ import { WebClient } from '@slack/web-api';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { Agent } from 'node:http';
 import { ChannelIdentity, ChannelMessage } from '../../types/channel.js';
-import { IChannelAdapter, SendOptions } from '../channel-adapter.js';
+import type { ApprovalAction, IChannelAdapter, SendOptions } from '../channel-adapter.js';
+import type { ApprovalPrompt } from '../../core/approval-queue.js';
 import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('slack-adapter');
@@ -50,7 +58,9 @@ export interface SlackWeb {
       channel: string;
       text: string;
       thread_ts?: string;
+      blocks?: unknown[];
     }): Promise<unknown>;
+    update(args: { channel: string; ts: string; text: string; blocks?: unknown[] }): Promise<unknown>;
   };
 }
 
@@ -65,6 +75,8 @@ const MAX_CHUNK = 3500;
 const SEEN_LIMIT = 500;
 /** Threads Zora has replied in, remembered so a reply there needs no mention (#306). */
 const THREAD_LIMIT = 500;
+/** #327: action_id prefix on approval buttons; the rest is the decision. */
+const APPROVAL_ACTION = 'zora_approval:';
 
 /**
  * Build an HTTP(S) proxy agent from the standard proxy env vars, or undefined.
@@ -88,8 +100,15 @@ export class SlackAdapter implements IChannelAdapter {
   private readonly _web: SlackWeb;
   private _botUserId: string | null = null;
   private _handler: ((msg: ChannelMessage) => Promise<void>) | null = null;
+  private _approvalHandler: ((action: ApprovalAction) => Promise<string>) | null = null;
   private readonly _seen = new Set<string>();
   private readonly _threads = new Set<string>();
+  /**
+   * #327 review: the first outcome shown on each approval message. A second
+   * press that lands before the buttons are gone finds nothing waiting; it
+   * must not overwrite "✅ Allowed" with "not a request I'm waiting on".
+   */
+  private readonly _outcomes = new Map<string, string>();
 
   constructor(botToken: string, appToken: string, options: SlackAdapterOptions = {}) {
     const agent = slackProxyAgent();
@@ -110,6 +129,7 @@ export class SlackAdapter implements IChannelAdapter {
 
     this._socket.on('message', (args) => void this._onEvent(args, 'message'));
     this._socket.on('app_mention', (args) => void this._onEvent(args, 'app_mention'));
+    this._socket.on('interactive', (args) => void this._onInteractive(args));
     await this._socket.start();
     log.info('[slack] Slack adapter ready (Socket Mode)');
   }
@@ -121,6 +141,94 @@ export class SlackAdapter implements IChannelAdapter {
 
   onMessage(handler: (msg: ChannelMessage) => Promise<void>): void {
     this._handler = handler;
+  }
+
+  onApprovalAction(handler: (action: ApprovalAction) => Promise<string>): void {
+    this._approvalHandler = handler;
+  }
+
+  /** #327: the approval question as Block Kit, with one button per choice. */
+  async sendApprovalPrompt(to: ChannelIdentity, prompt: ApprovalPrompt, text: string): Promise<void> {
+    const opened = await this._web.conversations.open({ users: to.phoneNumber });
+    const channel = opened.channel?.id;
+    if (!channel) throw new Error('[slack] conversations.open returned no channel');
+    const blocks = [
+      { type: 'section', text: { type: 'mrkdwn', text: prompt.body.slice(0, 2900) } },
+      {
+        type: 'actions',
+        block_id: `zora_approval_${prompt.token}`,
+        elements: prompt.choices.map((c) => ({
+          type: 'button',
+          action_id: `${APPROVAL_ACTION}${c.decision}`,
+          text: { type: 'plain_text', text: c.label },
+          value: prompt.token,
+          ...(c.style ? { style: c.style } : {}),
+        })),
+      },
+      { type: 'context', elements: [{ type: 'mrkdwn', text: `Or ${prompt.replyHint.charAt(0).toLowerCase()}${prompt.replyHint.slice(1)}`.slice(0, 2900) }] },
+    ];
+    // `text` is the notification and the fallback for clients without blocks.
+    await this._web.chat.postMessage({ channel, text: text.slice(0, MAX_CHUNK), blocks });
+    log.info({ channel, token: prompt.token }, '[slack] Approval prompt sent');
+  }
+
+  /**
+   * #327: a button press. Ack at once (Slack shows an error after 3s), hand
+   * the press to the approval handler, then replace the buttons with the
+   * outcome so the question can't be pressed twice or read as still open.
+   */
+  private async _onInteractive(args: { body?: any; ack?: () => Promise<void> }): Promise<void> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    try {
+      await args.ack?.();
+    } catch (err) {
+      log.warn({ err }, '[slack] ack failed');
+    }
+    try {
+      const body = args.body;
+      if (!body || body.type !== 'block_actions' || !this._approvalHandler) return;
+      const action = Array.isArray(body.actions) ? body.actions[0] : undefined;
+      const actionId = typeof action?.action_id === 'string' ? action.action_id : '';
+      if (!actionId.startsWith(APPROVAL_ACTION)) return;
+      const userId = body.user?.id;
+      const token = action.value;
+      if (typeof userId !== 'string' || typeof token !== 'string') return;
+      const channel: string | undefined = body.channel?.id ?? body.container?.channel_id;
+      const ts: string | undefined = body.message?.ts ?? body.container?.message_ts;
+      // Approval questions go by DM only (D… channels); report anything else
+      // as its channel so the policy gate judges it like a message there.
+      const channelId = channel && channel.startsWith('D') ? 'direct' : String(channel ?? 'unknown');
+
+      const key = channel && ts ? `${channel}:${ts}` : undefined;
+      const fresh = await this._approvalHandler({
+        fromId: userId,
+        channelId,
+        token,
+        decision: actionId.slice(APPROVAL_ACTION.length),
+      });
+      // Only a decision (✅ / 🚫) is kept; a refusal or error never hides one.
+      const terminal = /^(✅|🚫)/u.test(fresh);
+      const shown = key ? this._outcomes.get(key) : undefined;
+      const outcome = !terminal && shown ? shown : fresh;
+      if (key && terminal && !shown) {
+        this._outcomes.set(key, fresh);
+        if (this._outcomes.size > SEEN_LIMIT) {
+          const oldest = this._outcomes.keys().next().value;
+          if (oldest !== undefined) this._outcomes.delete(oldest);
+        }
+      }
+
+      if (channel && ts) {
+        const question = Array.isArray(body.message?.blocks) ? body.message.blocks.filter((b: any) => b?.type === 'section').slice(0, 1) : []; // eslint-disable-line @typescript-eslint/no-explicit-any
+        await this._web.chat.update({
+          channel,
+          ts,
+          text: outcome,
+          blocks: [...question, { type: 'context', elements: [{ type: 'mrkdwn', text: outcome.slice(0, 2900) }] }],
+        });
+      }
+    } catch (err) {
+      log.error({ err }, '[slack] Failed to handle approval button');
+    }
   }
 
   async send(
