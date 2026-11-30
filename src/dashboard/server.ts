@@ -46,6 +46,12 @@ export interface DashboardOptions {
   steeringManager: SteeringManager;
   authMonitor: AuthMonitor;
   submitTask?: SubmitTaskFn;
+  /** #325: kill switch. Routes answer 503 when unset. */
+  haltSwitch?: {
+    halt(by: string, reason?: string): Promise<{ state?: { persisted?: boolean }; cancelled: string[] }>;
+    resume(by: string): Promise<{ persisted?: boolean }>;
+    status(): { halted: boolean; by?: string; reason?: string; at?: string };
+  };
   port?: number;
   host?: string;
   /**
@@ -414,6 +420,40 @@ export class DashboardServer {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         res.status(500).json({ ok: false, error: message });
+      }
+    });
+
+    // --- #325: kill switch ---
+    // Behind the same bearer auth as every /api route. A halted Zora has no
+    // tools, so she cannot call /api/resume on herself.
+
+    this._app.get('/api/halt', (_req, res) => {
+      const sw = this._options.haltSwitch;
+      if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
+      res.json({ ok: true, ...sw.status() });
+    });
+
+    this._app.post('/api/halt', async (req, res) => {
+      const sw = this._options.haltSwitch;
+      if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : undefined;
+      try {
+        const { state, cancelled } = await sw.halt('dashboard', reason);
+        // #325: persisted=false means it holds only until a restart.
+        res.json({ ok: true, halted: true, cancelled, persisted: state?.persisted !== false });
+      } catch (err) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this._app.post('/api/resume', async (_req, res) => {
+      const sw = this._options.haltSwitch;
+      if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
+      try {
+        const state = await sw.resume('dashboard');
+        res.json({ ok: true, halted: false, persisted: state?.persisted !== false });
+      } catch (err) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
     });
 

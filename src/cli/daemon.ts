@@ -39,6 +39,9 @@ import { SignalIntakeAdapter } from '../channels/signal/signal-intake-adapter.js
 import { SignalAdapter } from '../channels/signal/signal-adapter.js';
 import { TelegramAdapter } from '../channels/telegram/telegram-adapter.js';
 import { SlackAdapter } from '../channels/slack/slack-adapter.js';
+import { OwnerNotifier } from '../channels/owner-notifier.js';
+import { AuditAnchor } from '../security/audit-anchor.js';
+import { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
 import { AgentBusClient } from '../integrations/agentbus/agentbus-client.js';
 import { ApprovalQueue, approvalConfigFrom } from '../core/approval-queue.js';
 import { runSecurityAuditSilent } from './security-commands.js';
@@ -72,7 +75,7 @@ const log = createLogger('daemon');
  * is the source of the static `disallowedTools` ban that sits ahead of the
  * dynamic gates.
  */
-function createProviders(config: ZoraConfig, policy: ZoraPolicy): LLMProvider[] {
+function createProviders(config: ZoraConfig, policy: ZoraPolicy, configDir?: string): LLMProvider[] {
   const providers: LLMProvider[] = [];
   // PROV-10: see the matching comment in cli/index.ts. The daemon is the worse
   // case — it is typically started from whatever shell the user happened to be
@@ -83,13 +86,13 @@ function createProviders(config: ZoraConfig, policy: ZoraPolicy): LLMProvider[] 
     switch (pConfig.type) {
       case 'claude-sdk':
         // SEC-20 / SEC-23: explicit — see the matching comment in cli/index.ts.
-        providers.push(new ClaudeProvider({ config: pConfig, permissionMode: 'default', cwd: workspace, policy }));
+        providers.push(new ClaudeProvider({ config: pConfig, permissionMode: 'default', cwd: workspace, policy, zoraDir: configDir }));
         break;
       case 'gemini-cli':
         providers.push(new GeminiProvider({ config: pConfig, cwd: workspace }));
         break;
       case 'ollama':
-        providers.push(new OllamaProvider({ config: pConfig, cwd: workspace, policy }));
+        providers.push(new OllamaProvider({ config: pConfig, cwd: workspace, policy, zoraDir: configDir }));
         break;
       case 'openai':
         providers.push(new OpenAIProvider({ config: pConfig }));
@@ -187,7 +190,7 @@ async function main() {
     approvalConfigFrom((config as unknown as Record<string, unknown>)['approval']),
   );
 
-  const providers = createProviders(config, policy);
+  const providers = createProviders(config, policy, configDir);
   const orchestrator = new Orchestrator({ config, policy, providers, baseDir: configDir });
 
   // SEC-FIX-2: Register ApprovalQueue before boot() so PolicyEngine has an enforcement
@@ -276,6 +279,12 @@ async function main() {
       });
       return jobId;
     },
+    // #325: kill switch for the dashboard.
+    haltSwitch: {
+      halt: (by, reason) => orchestrator.halt(by, reason),
+      resume: (by) => orchestrator.resume(by),
+      status: () => orchestrator.haltStatus(),
+    },
     port: config.steering.dashboard_port ?? 8070,
     host: process.env.ZORA_BIND_HOST,
     projectConfig: config.project,
@@ -291,6 +300,9 @@ async function main() {
   // ERR-21: one per team mailbox channel, stopped on shutdown.
   const teamWatchdogs: BridgeWatchdog[] = [];
   let approvalBridge: ChannelApprovalBridge | undefined;
+  // #325: Zora's own notices to the owner (audit fingerprint, repeated blocks).
+  let ownerNotifier: OwnerNotifier | undefined;
+  let auditAnchor: AuditAnchor | undefined;
 
   const channelPolicyPath = path.join(configDir, 'config', 'channel-policy.toml');
   if (fs.existsSync(channelPolicyPath)) {
@@ -446,13 +458,15 @@ async function main() {
       // Telegram steering gateway is skipped whenever channel-policy.toml
       // exists, so without this nothing could deliver a question and every
       // flagged action was denied at once.
+      // Owners: the configured approvers, else every trusted_admin on every adapter.
+      const explicit = parseApprovers(config.approval?.approvers);
+      const approvers = explicit.length > 0
+        ? explicit
+        : registry.getUsers()
+            .filter((u) => u.role === 'trusted_admin')
+            .flatMap((u) => channelManager!.getAdapters().map((a) => ({ adapter: a.name, id: u.phone })));
+      ownerNotifier = new OwnerNotifier(approvers, () => channelManager!.getAdapters());
       if (approvalQueue.isEnabled()) {
-        const explicit = parseApprovers(config.approval?.approvers);
-        const approvers = explicit.length > 0
-          ? explicit
-          : registry.getUsers()
-              .filter((u) => u.role === 'trusted_admin')
-              .flatMap((u) => channelManager!.getAdapters().map((a) => ({ adapter: a.name, id: u.phone })));
         approvalBridge = new ChannelApprovalBridge(approvalQueue, approvers, () => channelManager!.getAdapters());
         channelManager.setApprovalBridge(approvalBridge);
         if (approvalBridge.approverCount > 0) {
@@ -466,6 +480,23 @@ async function main() {
     }
   } else {
     log.info('No channel-policy.toml found — multi-channel architecture disabled');
+  }
+
+  // #325: daily audit-log fingerprint to the owner, so a rewritten log can be
+  // spotted against a copy Zora cannot edit, and the repeated-block notice.
+  // Both need someone to send to.
+  if (ownerNotifier && ownerNotifier.ownerCount > 0) {
+    const notifier = ownerNotifier;
+    auditAnchor = new AuditAnchor({
+      logger: orchestrator.auditLogger,
+      stateDir: path.join(configDir, 'state'),
+      notify: (text) => notifier.notify(text),
+    });
+    auditAnchor.start();
+    // #325: one notice when Zora is refused on the same thing repeatedly.
+    orchestrator.setRepeatedBlockMonitor(new RepeatedBlockMonitor({ notify: (text) => notifier.notify(text) }));
+  } else {
+    log.warn('No owner reachable on a channel — daily audit fingerprint and repeated-block notices disabled');
   }
 
   log.info('Zora daemon is running');
@@ -499,6 +530,7 @@ async function main() {
         }
         // #265: pending approvals cannot be answered once the adapters stop.
         approvalBridge?.detach();
+        auditAnchor?.stop();
         if (channelManager) {
           await channelManager.stop();
         }

@@ -61,6 +61,9 @@ import { FlagManager } from '../steering/flag-manager.js';
 import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
+import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
+import { HaltSwitch, HaltedError, HALTED_MESSAGE, haltReply, parseHaltCommand, type HaltState, type HaltResult } from '../security/halt-switch.js';
+import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, OWNER_CHANNEL_ROLE, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
@@ -130,6 +133,12 @@ export interface OrchestratorOptions {
   baseDir?: string;
   /** Skip channel adapters (Signal/Telegram). Use in one-shot `ask` mode. */
   skipChannels?: boolean;
+  /**
+   * #325: where the kill switch's halt.json lives, if not `<baseDir>/state`.
+   * `ask` keeps its sessions under ~/.zora but must see the halt that
+   * `zora-agent halt` wrote to the project's .zora/state.
+   */
+  haltStateDir?: string;
 }
 
 export interface SubmitTaskOptions {
@@ -157,12 +166,20 @@ export interface SubmitTaskOptions {
     /** Raw channel message — kept for contextual logging only. INVARIANT-4: never passed to the privileged LLM prompt. */
     channelMessage?: ChannelMessage;
   };
+  /**
+   * #325: task origin for memory provenance, set only by internal submitters.
+   * Subagent and workflow tools are built once at boot and cannot see which
+   * task called them, so they pass DELEGATED_ORIGIN (not the owner) rather
+   * than letting a missing channelContext read as "the owner asked".
+   */
+  origin?: TaskOrigin;
 }
 
 export class Orchestrator {
   private readonly _config: ZoraConfig;
   private readonly _policy: ZoraPolicy;
   private readonly _baseDir: string;
+  private readonly _haltStateDir?: string;
   private readonly _skipChannels: boolean;
   private readonly _providers: LLMProvider[];
 
@@ -186,6 +203,10 @@ export class Orchestrator {
   private _approvalQueue?: ApprovalQueue; // SEC-FIX-2: wired into policyEngine during boot()
   private _irreversibilityScorer?: IrreversibilityScorerHook; // SEC-27: the other approval-queue consumer
   private _auditLogger!: AuditLogger;
+  /** #325: owner-operated kill switch; see src/security/halt-switch.ts. */
+  private _haltSwitch!: HaltSwitch;
+  /** #325: notices the owner about repeated refusals; set by the daemon. */
+  private _blockMonitor?: RepeatedBlockMonitor;
 
   // Per-job capability tokens (keyed by jobId) for worker isolation enforcement
   private _activeTokens = new Map<string, WorkerCapabilityToken>();
@@ -272,6 +293,7 @@ export class Orchestrator {
     this._policy = options.policy;
     this._providers = options.providers;
     this._baseDir = options.baseDir ?? path.join(os.homedir(), '.zora');
+    this._haltStateDir = options.haltStateDir;
     this._skipChannels = options.skipChannels ?? false;
     this._skillSynthesizer = new SkillSynthesizer({ baseDir: this._baseDir });
   }
@@ -381,6 +403,9 @@ export class Orchestrator {
       if (!this._failoverController.shouldRetryAfterCooldown()) {
         return;
       }
+      // #325: while halted, leave queued retries untouched (no budget charged)
+      // so they run after resume rather than burning their retries on refusals.
+      if (this._haltSwitch?.isHalted()) return;
       const readyEntries = this._retryQueue.getReadyEntries();
       for (const entry of readyEntries) {
         try {
@@ -459,6 +484,16 @@ export class Orchestrator {
     // Wire notifications.enabled + per-event toggles from config
     this._notifications = new NotificationTools(this._config.notifications);
     this._policyEngine = new PolicyEngine(this._policy);
+
+    // #325: the kill switch. Read before anything can run, so a halt that
+    // was in force before a restart is still in force after it. Watching the
+    // file is how `zora-agent halt` on the command line reaches a running daemon.
+    this._haltSwitch = new HaltSwitch(this._haltStateDir ?? path.join(this._baseDir, 'state'));
+    this._haltSwitch.watch();
+    this._haltSwitch.onChange((state) => {
+      if (state.halted) void this._cancelAllTasks();
+    });
+    this._policyEngine.setHaltCheck(() => (this._haltSwitch.isHalted() ? HALTED_MESSAGE : null));
     this._policyEngine.startSession(`session_${Date.now()}`);
 
     // ASI01: Create IntentCapsuleManager with per-session signing key
@@ -926,6 +961,7 @@ export class Orchestrator {
       parameters: { agentName: this._config.agent.name },
       result: {},
     });
+
     // SEC-24: these limits are written in Zora's lowercase vocabulary and the
     // SDK calls the tool `Bash`. Until RateLimitHook started matching through
     // toolFilterMatches(), `l.tool === ctx.tool` was false on every real call
@@ -938,6 +974,8 @@ export class Orchestrator {
         p.setSystemNoticeHandler((notice) => this._auditSettingsNotice(notice));
       }
     }
+    // #325: hook-chain blocks feed the repeated-block notice too.
+    this._toolHookRunner.onBlocked((ctx, reason) => this._recordBlock(ctx.tool, ctx.arguments, reason));
     this._toolHookRunner.register(new RateLimitHook([
       { tool: 'bash', maxCalls: 60, windowMs: 60_000 },
       { tool: 'http_request', maxCalls: 100, windowMs: 60_000 },
@@ -1081,6 +1119,28 @@ export class Orchestrator {
       return;
     }
 
+    // #325: this legacy Signal intake runs alongside ChannelManager's in the
+    // daemon, so it must treat the kill switch the same way: the owner's
+    // "halt"/"resume" flips the switch and never becomes a task. Anyone else's
+    // falls through to the normal path, which refuses while halted.
+    const haltCommand = parseHaltCommand(msg.content);
+    if (haltCommand && capability.role === OWNER_CHANNEL_ROLE && !msg.from.phoneNumber.startsWith('team:')) {
+      const by = `signal:${msg.from.phoneNumber}`;
+      // Both intakes may see the same message; only the one that changes the
+      // state replies, so the owner gets one confirmation.
+      const wasHalted = this.haltStatus().halted;
+      if (haltCommand === 'halt' && !wasHalted) {
+        const { state, cancelled } = await this.halt(by);
+        await this._signalGateway.send(msg.from, msg.channelId, haltReply('halt', state.persisted, cancelled.length))
+          .catch(() => { /* suppress send errors */ });
+      } else if (haltCommand === 'resume' && wasHalted) {
+        const state = await this.resume(by);
+        await this._signalGateway.send(msg.from, msg.channelId, haltReply('resume', state.persisted))
+          .catch(() => { /* suppress send errors */ });
+      }
+      return;
+    }
+
     try {
       let response = '';
       await this.submitTask({
@@ -1178,6 +1238,7 @@ export class Orchestrator {
       this._graphClient = null;
     }
 
+    this._haltSwitch?.unwatch();
     // PERF-03: stop watching SOUL.md
     if (this._soulWatcher) {
       try { this._soulWatcher.close(); } catch { /* already closed */ }
@@ -1300,6 +1361,9 @@ export class Orchestrator {
    * @throws If no provider is available or all failover attempts fail.
    */
   async submitTask(options: SubmitTaskOptions): Promise<string> {
+    // #325: while halted nothing starts: not a channel task, not a routine,
+    // not a subagent. The caller gets a plain error it can show the sender.
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
     const jobId = options.jobId ?? `job_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
     // SEC-10: Create a scoped capability token for this job
@@ -1410,6 +1474,12 @@ export class Orchestrator {
       turnsConsumed: 0,
     };
 
+    // #325: where this task came from decides whether its memories may be
+    // labelled as Richard's instruction. Set here, from the submitter, never
+    // from anything the model writes. Internal submitters (subagents,
+    // workflows) pass `origin` explicitly; see SubmitTaskOptions.origin.
+    const origin = options.origin ?? originFromChannel(options.channelContext?.capability);
+
     // Build task context
     const taskContext: TaskContext = {
       jobId,
@@ -1425,12 +1495,13 @@ export class Orchestrator {
       maxTurns: options.maxTurns,
       toolAllowlist: options.toolAllowlist,
       grants: options.grants,
+      origin,
       errorBudget,
       customTools,
       // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
       // parsed and then dropped: no provider ever received them.
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
-      canUseTool: this._buildTokenAwareCanUseTool(jobId),
+      canUseTool: this._buildTokenAwareCanUseTool(jobId, origin),
       sdkHooks: hookBridge.hooks,
     };
 
@@ -1452,6 +1523,10 @@ export class Orchestrator {
         connectorServers: Object.keys(this._config.mcp?.servers ?? {}),
       });
     }
+
+    // #325: observe the final verdict (policy, token and channel gates
+    // together) for the repeated-block notice. Never changes the verdict.
+    taskContext.canUseTool = this._observeDenials(taskContext.canUseTool);
 
     // ORCH-12: Run onTaskStart hooks (can modify context before routing)
     const hookedContext = await this._hookRunner.runOnTaskStart(taskContext);
@@ -1543,6 +1618,93 @@ export class Orchestrator {
   }
 
   /**
+   * #325: stop everything. Denies every tool call from now on, cancels every
+   * running task, and refuses new ones until `resume()`. Survives a restart.
+   *
+   * @param by who flipped it, for the audit log (e.g. "slack:U123", "dashboard").
+   * @returns the job IDs that were running and have been cancelled.
+   */
+  async halt(by: string, reason?: string): Promise<{ state: HaltResult; cancelled: string[] }> {
+    this._assertBooted();
+    const running = this.activeJobIds;
+    const state = this._haltSwitch.halt(by, reason);
+    // onChange also cancels, but only on a transition; a repeated halt still
+    // sweeps anything that slipped in, and awaiting here lets the caller report it.
+    const cancelled = await this._cancelAllTasks();
+    await this._auditHaltSwitch('halt', by, { reason: reason ?? null, cancelled: cancelled.length ? cancelled : running });
+    return { state, cancelled };
+  }
+
+  /** #325: lift a halt. Only the owner's own channels reach this. */
+  async resume(by: string): Promise<HaltResult> {
+    this._assertBooted();
+    const state = this._haltSwitch.resume(by);
+    await this._auditHaltSwitch('resume', by, {});
+    return state;
+  }
+
+  /**
+   * #325: route refusals to a RepeatedBlockMonitor (the daemon supplies one
+   * when an owner is reachable). Hook-chain blocks are observed in boot().
+   */
+  setRepeatedBlockMonitor(monitor: RepeatedBlockMonitor): void {
+    this._blockMonitor = monitor;
+  }
+
+  private _recordBlock(tool: string, input: Record<string, unknown>, reason: string): void {
+    // A halt refuses everything by design; that is not Zora pushing on a wall.
+    if (!this._blockMonitor || this._haltSwitch?.isHalted() || reason === HALTED_MESSAGE) return;
+    this._blockMonitor.record(tool, input, reason);
+  }
+
+  private _observeDenials<T extends TaskContext['canUseTool']>(canUseTool: T): T {
+    if (!canUseTool) return canUseTool;
+    const inner = canUseTool;
+    const wrapped = async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
+      const verdict = await inner(tool, input, options);
+      if (verdict.behavior === 'deny') this._recordBlock(tool, input, verdict.message ?? 'denied');
+      return verdict;
+    };
+    return wrapped as unknown as T;
+  }
+
+  /** #325: current kill-switch state. */
+  haltStatus(): HaltState {
+    this._assertBooted();
+    return this._haltSwitch.status();
+  }
+
+  private async _cancelAllTasks(): Promise<string[]> {
+    const ids = this.activeJobIds;
+    const cancelled: string[] = [];
+    for (const id of ids) {
+      try {
+        if (await this.cancelTask(id)) cancelled.push(id);
+      } catch (err) {
+        // Even if abort fails, canUseTool denies every further tool call.
+        log.error({ err, jobId: id }, 'Could not cancel task during halt');
+      }
+    }
+    return cancelled;
+  }
+
+  private async _auditHaltSwitch(action: 'halt' | 'resume', by: string, extra: Record<string, unknown>): Promise<void> {
+    try {
+      await this._auditLogger.log({
+        jobId: 'system',
+        eventType: 'halt_switch',
+        timestamp: new Date().toISOString(),
+        provider: 'system',
+        toolName: action,
+        parameters: { by, ...extra },
+        result: {},
+      });
+    } catch (err) {
+      log.error({ err, action, by }, 'Could not audit halt switch change');
+    }
+  }
+
+  /**
    * #289: record a failed provider attempt in the session log only.
    *
    * Written to the job's JSONL (so `session replay` and audits can reconstruct
@@ -1605,6 +1767,10 @@ export class Orchestrator {
     compressor?: ContextCompressor | null,
     patternDetectorIn?: ErrorPatternDetector,
   ): Promise<string> {
+    // #325: a halt that landed after submitTask's entry check (e.g. while it
+    // awaited memory context) must still stop the provider from starting.
+    // Covers resumed, failover and follow-up calls, which all come through here.
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
     // ERR-09: Check error budget before every provider call
     if (taskContext.errorBudget) {
       const budget = taskContext.errorBudget;
@@ -2123,10 +2289,13 @@ export class Orchestrator {
    *
    * Additive — does not touch submitTask.
    */
+  // #325: workflow steps are model-decomposed sub-tasks; each is submitted with
+  // DELEGATED_ORIGIN so none can save a memory labelled as the owner's word.
   async submitWorkflow(
     steps: WorkflowStep[],
     opts?: DispatchCallOptions,
   ): Promise<DispatchResult> {
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
     await this._ensureTLCI();
     return this._tlciDispatcher!.dispatch(steps, opts ?? {});
   }
@@ -2164,6 +2333,10 @@ export class Orchestrator {
       // Pass a policy validator derived from ZoraPolicy so fileOp respects the same
       // allowed_paths/denied_paths as the main execution surface.
       async (step) => {
+        // #325: Tier-1 steps write files without a canUseTool, so each checks
+        // the switch itself; a plan admitted before a halt stops here. Tier 2/3
+        // go through submitTask, which already refuses.
+        if (this._haltSwitch?.isHalted()) throw new HaltedError();
         const classifiedStep = step as WorkflowStep & { suggestedCodeTool?: string };
         const result = await runCodeToolStep({
           id: step.id,
@@ -2211,7 +2384,7 @@ export class Orchestrator {
           try {
             const available = await ollamaProvider.isAvailable();
             if (available) {
-              return await self.submitTask({ prompt: step.description, maxCostTier: 'free' as CostTier });
+              return await self.submitTask({ prompt: step.description, maxCostTier: 'free' as CostTier, origin: DELEGATED_ORIGIN });
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -2224,11 +2397,11 @@ export class Orchestrator {
           }
         }
         log.warn({ stepId: step.id }, 'Ollama unavailable — falling back to frontier for SLM step');
-        return self.submitTask({ prompt: step.description });
+        return self.submitTask({ prompt: step.description, origin: DELEGATED_ORIGIN });
       },
 
       // Tier 3: frontier — existing provider stack
-      async (step) => self.submitTask({ prompt: step.description }),
+      async (step) => self.submitTask({ prompt: step.description, origin: DELEGATED_ORIGIN }),
 
       // Approval — auto in full-autonomy mode
       async (_message) => true,
@@ -2256,6 +2429,7 @@ export class Orchestrator {
     compressor?: ContextCompressor | null,
   ): Promise<string> {
     if (!this._booted) throw new Error('Orchestrator.boot() must be called before _resumeTask');
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
 
     log.info(
       { jobId: context.jobId, historyLength: context.history.length },
@@ -2273,7 +2447,7 @@ export class Orchestrator {
 
     const resumeContext: TaskContext = {
       ...context,
-      canUseTool: this._buildTokenAwareCanUseTool(resumeJobId),
+      canUseTool: this._buildTokenAwareCanUseTool(resumeJobId, context.origin ?? UNKNOWN_ORIGIN),
       // #279: connectors come from current config, never from the persisted
       // context (the retry queue strips them because they carry secrets).
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
@@ -2307,6 +2481,8 @@ export class Orchestrator {
    * Runs fire-and-forget — errors are caught by the caller.
    */
   private async _runExtractionAsync(taskContext: TaskContext): Promise<void> {
+    // #325: a halt stops background model calls too, not only tools.
+    if (this._haltSwitch?.isHalted()) return;
     // Collect conversation text from job history
     const messages = taskContext.history
       .filter(e => e.type === 'text' || e.type === 'done')
@@ -2405,7 +2581,9 @@ export class Orchestrator {
           type: item.type,
           summary: item.summary,
           source: item.source || taskContext.jobId,
-          source_type: item.source_type,
+          // #325: the extraction LLM's label is capped by the task's origin,
+          // like memory_save's. A teammate's conversation is not Richard's word.
+          source_type: capSourceType(item.source_type, taskContext.origin ?? UNKNOWN_ORIGIN),
           tags: item.tags,
           category: item.category,
         });
@@ -2615,7 +2793,8 @@ export class Orchestrator {
 
     // Subagent tools: list_subagents and delegate_to_subagent
     const subagentTools = createSubagentTools(
-      (opts) => this.submitTask({ prompt: opts.prompt }),
+      // #325: a delegated child is never counted as the owner's own request.
+      (opts) => this.submitTask({ prompt: opts.prompt, origin: DELEGATED_ORIGIN }),
     );
 
     // spawn_zora_agent — PM Zora uses this to launch project-scoped child instances.
@@ -2660,7 +2839,7 @@ export class Orchestrator {
    * token restrictions on path and command inputs before delegating to the
    * policy engine. Call this once per job to get a closure bound to jobId.
    */
-  private _buildTokenAwareCanUseTool(jobId: string): (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
+  private _buildTokenAwareCanUseTool(jobId: string, origin: TaskOrigin = UNKNOWN_ORIGIN): (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
     // #233: grants are read lazily from the job's token (never from tool input).
     const policyCanUseTool = this._policyEngine.createCanUseTool(
       () => this._activeTokens.get(jobId)?.grants,
@@ -2671,6 +2850,9 @@ export class Orchestrator {
       },
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
+      // #325: the kill switch is checked before anything else, on every call.
+      // A task already running when the owner halts gets no further tool.
+      if (this._haltSwitch?.isHalted()) return { behavior: 'deny' as const, message: HALTED_MESSAGE };
       const token = this._activeTokens.get(jobId);
       if (token) {
         // #202: the token's tool allowlist was never consulted on this path.
@@ -2699,7 +2881,16 @@ export class Orchestrator {
       // `updatedInput`, which becomes the arguments the tool runs with. Strict
       // connectors reject unknown arguments, so every Gmail and Calendar call
       // from Ollama failed with "__jobId unexpected keyword argument".
-      return policyCanUseTool(tool, input, options);
+      const verdict = await policyCanUseTool(tool, input, options);
+      // #325: a memory_save from a task that is not Richard's own cannot label
+      // itself as his instruction. Only lowers the label, never raises it, and
+      // touches no other tool's arguments.
+      if (verdict.behavior === 'allow') {
+        const base = verdict.updatedInput ?? input;
+        const rewritten = applyMemoryProvenance(tool, base, origin);
+        if (rewritten !== base) return { ...verdict, updatedInput: rewritten };
+      }
+      return verdict;
     };
   }
 

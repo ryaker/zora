@@ -120,7 +120,12 @@ HMAC-signed intent capsules for goal-drift detection, `IntegrityGuardian`
 SHA-256 baselines over SOUL.md / MEMORY.md / policy.toml / config.toml,
 CaMeL-style dual-LLM quarantine so channel message content never reaches the
 privileged loop directly, and supply-chain scanning of skills
-(`@nodesecure/js-x-ray` + `skills.lock.json`).
+(`@nodesecure/js-x-ray` + `skills.lock.json`). Shell commands run in an OS
+sandbox with a scrubbed environment (`src/security/shell-sandbox.ts`); the
+owner's kill switch (`src/security/halt-switch.ts`) denies every tool call
+from PolicyEngine while halted; memory `source_type` is capped by the task's
+origin (`src/memory/memory-provenance.ts`). See
+`docs/advanced/security-runtime.md`.
 
 `tests/security/tool-enforcement.test.ts` is the regression guard for all of the
 above. It must not be weakened; if it starts failing, something is unenforced.

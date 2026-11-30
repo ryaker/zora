@@ -25,7 +25,9 @@ export type AuditEntryEventType =
   | 'dry_run'
   | 'goal_drift'
   // #233: an always_flag action ran under a per-job grant (carries the grant id)
-  | 'grant_applied';
+  | 'grant_applied'
+  // #325: the kill switch was flipped (halt or resume, and by whom)
+  | 'halt_switch';
 
 export interface AuditEntry {
   entryId: string;
