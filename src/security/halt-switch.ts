@@ -183,6 +183,21 @@ export class HaltSwitch {
 }
 
 /**
+ * #325: the reply a channel sends after a halt or resume. One wording for
+ * every channel path, including the warning when the change was not saved.
+ */
+export function haltReply(command: 'halt' | 'resume', persisted: boolean | undefined, cancelled = 0): string {
+  if (command === 'halt') {
+    let reply = `🛑 Halted. ${cancelled} running task(s) cancelled. No tools will run and no tasks will start until you send "resume".`;
+    if (persisted === false) reply += '\n⚠️ Could not save the halt to disk: it holds until Zora restarts, not after.';
+    return reply;
+  }
+  let reply = '▶️ Resumed. Zora is running again.';
+  if (persisted === false) reply += '\n⚠️ Could not save this to disk: after a restart Zora will come back halted.';
+  return reply;
+}
+
+/**
  * Parse a channel message as a halt or resume command. Exact match only (an
  * optional leading slash, "zora" prefix and trailing punctuation are allowed),
  * so ordinary sentences such as "halt the deploy?" or "resume my draft" are

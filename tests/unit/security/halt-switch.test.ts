@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HaltSwitch, HALTED_MESSAGE, parseHaltCommand } from '../../../src/security/halt-switch.js';
+import { HaltSwitch, HALTED_MESSAGE, haltReply, parseHaltCommand } from '../../../src/security/halt-switch.js';
 import { PolicyEngine } from '../../../src/security/policy-engine.js';
 import { ChannelManager } from '../../../src/channels/channel-manager.js';
 import type { IChannelAdapter } from '../../../src/channels/channel-adapter.js';
@@ -18,6 +18,14 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zora-halt-')); }
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe('HaltSwitch', () => {
+  it('channel replies warn when the change was not saved', () => {
+    expect(haltReply('halt', true, 2)).toMatch(/Halted\. 2 running/);
+    expect(haltReply('halt', true, 0)).not.toMatch(/Could not save/);
+    expect(haltReply('halt', false, 0)).toMatch(/Could not save the halt/);
+    expect(haltReply('resume', false)).toMatch(/come back halted/);
+    expect(haltReply('resume', undefined)).not.toMatch(/Could not save/);
+  });
+
   it('reports when the state could not be saved', () => {
     // A file where the state directory should be makes mkdir/rename fail.
     const blocked = path.join(dir, 'state');

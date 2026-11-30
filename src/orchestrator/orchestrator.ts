@@ -62,7 +62,7 @@ import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
 import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
-import { HaltSwitch, HaltedError, HALTED_MESSAGE, parseHaltCommand, type HaltState, type HaltResult } from '../security/halt-switch.js';
+import { HaltSwitch, HaltedError, HALTED_MESSAGE, haltReply, parseHaltCommand, type HaltState, type HaltResult } from '../security/halt-switch.js';
 import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, OWNER_CHANNEL_ROLE, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
@@ -1130,13 +1130,12 @@ export class Orchestrator {
       // state replies, so the owner gets one confirmation.
       const wasHalted = this.haltStatus().halted;
       if (haltCommand === 'halt' && !wasHalted) {
-        const { cancelled } = await this.halt(by);
-        await this._signalGateway.send(msg.from, msg.channelId,
-          `🛑 Halted. ${cancelled.length} running task(s) cancelled. No tools will run and no tasks will start until you send "resume".`,
-        ).catch(() => { /* suppress send errors */ });
+        const { state, cancelled } = await this.halt(by);
+        await this._signalGateway.send(msg.from, msg.channelId, haltReply('halt', state.persisted, cancelled.length))
+          .catch(() => { /* suppress send errors */ });
       } else if (haltCommand === 'resume' && wasHalted) {
-        await this.resume(by);
-        await this._signalGateway.send(msg.from, msg.channelId, '▶️ Resumed. Zora is running again.')
+        const state = await this.resume(by);
+        await this._signalGateway.send(msg.from, msg.channelId, haltReply('resume', state.persisted))
           .catch(() => { /* suppress send errors */ });
       }
       return;

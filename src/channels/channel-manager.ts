@@ -19,7 +19,7 @@ import type { ChannelApprovalBridge } from './channel-approval-bridge.js';
 import { createLogger } from '../utils/logger.js';
 import { LeakDetector } from '../security/leak-detector.js';
 import type { CapabilitySet } from '../types/channel.js';
-import { parseHaltCommand } from '../security/halt-switch.js';
+import { haltReply, parseHaltCommand } from '../security/halt-switch.js';
 import { OWNER_CHANNEL_ROLE } from '../memory/memory-provenance.js';
 import {
   ConversationHistory,
@@ -202,14 +202,10 @@ export class ChannelManager {
           let reply: string;
           if (haltCommand === 'halt') {
             const { state, cancelled } = await this._orchestrator.halt(by);
-            reply = `🛑 Halted. ${cancelled.length} running task(s) cancelled. No tools will run and no tasks will start until you send "resume".`;
-            // #325: say so when the halt could not be saved, so the owner
-            // knows a restart would bring Zora back up running.
-            if (state?.persisted === false) reply += '\n⚠️ Could not save the halt to disk: it holds until Zora restarts, not after.';
+            reply = haltReply('halt', state?.persisted, cancelled.length);
           } else {
             const state = await this._orchestrator.resume(by) as { persisted?: boolean } | undefined;
-            reply = '▶️ Resumed. Zora is running again.';
-            if (state?.persisted === false) reply += '\n⚠️ Could not save this to disk: after a restart Zora will come back halted.';
+            reply = haltReply('resume', state?.persisted);
           }
           await this._audit?.append({
             adapter: adapter.name,
