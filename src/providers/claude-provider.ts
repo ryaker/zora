@@ -36,6 +36,7 @@ import { toSdkMcpServers } from '../config/loader.js';
 import type { McpServerConfig } from '@anthropic-ai/claude-agent-sdk';
 import type { ZoraSdkHooks } from '../hooks/sdk-hook-bridge.js';
 import { buildEnforcedSdkOptions } from '../security/enforced-sdk-options.js';
+import { buildShellSandboxSpec, sandboxModeOf, toSdkSandboxSettings } from '../security/shell-sandbox.js';
 
 // ─── SDK types (re-exported for test fixture typing) ────────────────
 
@@ -175,6 +176,8 @@ export interface ClaudeProviderOptions {
 
   /** Working directory for the agent. Defaults to process.cwd(). */
   cwd?: string;
+  /** #PRNUM: Zora config dir whose control files the shell sandbox protects (plus ~/.zora always). */
+  zoraDir?: string;
 
   /** System prompt prefix. */
   systemPrompt?: string;
@@ -234,6 +237,8 @@ export class ClaudeProvider implements LLMProvider {
   private readonly _hooks: ZoraSdkHooks;
   /** SEC-23: source for the policy-derived static tool bans. */
   private readonly _policy: ZoraPolicy | undefined;
+  /** #PRNUM: SDK `sandbox` option derived from policy; undefined = off. */
+  private readonly _sandbox: Record<string, unknown> | undefined;
 
   /** Active queries indexed by jobId for abort support */
   private readonly _activeQueries: Map<string, { abort: AbortController; query: SDKQuery }> = new Map();
@@ -273,6 +278,13 @@ export class ClaudeProvider implements LLMProvider {
     this._allowedTools = options.allowedTools ?? [];
     this._hooks = options.hooks ?? {};
     this._policy = options.policy;
+    this._sandbox = options.policy
+      ? toSdkSandboxSettings(
+          buildShellSandboxSpec(options.policy, options.zoraDir ? [options.zoraDir] : []),
+          sandboxModeOf(options.policy),
+          options.policy,
+        )
+      : undefined;
     this._circuitBreaker = new CircuitBreaker();
 
     // Dependency injection: use provided queryFn or lazy-load the real SDK
@@ -430,6 +442,11 @@ export class ClaudeProvider implements LLMProvider {
     }
     if (enforced.allowedTools) {
       sdkOptions['allowedTools'] = enforced.allowedTools;
+    }
+    // #PRNUM: OS sandbox for the SDK's Bash, from the same policy-derived spec
+    // as the Ollama bash tool. Undefined when policy or mode leave it off.
+    if (!noTools && this._sandbox) {
+      sdkOptions['sandbox'] = this._sandbox;
     }
     if (enforced.canUseTool) {
       sdkOptions['canUseTool'] = enforced.canUseTool;

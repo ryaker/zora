@@ -857,6 +857,12 @@ export interface ShellPolicy {
   denied_commands: string[];
   split_chained_commands: boolean;
   max_execution_time: string;
+  /**
+   * #PRNUM: OS sandbox for shell commands (Seatbelt on macOS, bubblewrap on
+   * Linux, the SDK sandbox on the Claude path). "auto" (default) uses it when
+   * available; "required" refuses commands it cannot sandbox; "off" disables it.
+   */
+  sandbox?: 'auto' | 'required' | 'off';
 }
 
 export interface ActionsPolicy {

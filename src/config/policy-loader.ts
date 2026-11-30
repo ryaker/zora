@@ -50,6 +50,8 @@ export function parsePolicy(raw: Record<string, unknown>): ZoraPolicy {
       denied_commands: (shPol?.['denied_commands'] as string[]) ?? [],
       split_chained_commands: (shPol?.['split_chained_commands'] as boolean) ?? true,
       max_execution_time: (shPol?.['max_execution_time'] as string) ?? '1m',
+      // #PRNUM: anything but the two explicit values means the default, "auto".
+      ...(shPol?.['sandbox'] === 'required' || shPol?.['sandbox'] === 'off' ? { sandbox: shPol['sandbox'] as 'required' | 'off' } : {}),
     },
     actions: {
       reversible: (actPol?.['reversible'] as string[]) ?? [],

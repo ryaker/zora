@@ -72,7 +72,7 @@ const log = createLogger('daemon');
  * is the source of the static `disallowedTools` ban that sits ahead of the
  * dynamic gates.
  */
-function createProviders(config: ZoraConfig, policy: ZoraPolicy): LLMProvider[] {
+function createProviders(config: ZoraConfig, policy: ZoraPolicy, configDir?: string): LLMProvider[] {
   const providers: LLMProvider[] = [];
   // PROV-10: see the matching comment in cli/index.ts. The daemon is the worse
   // case — it is typically started from whatever shell the user happened to be
@@ -83,13 +83,13 @@ function createProviders(config: ZoraConfig, policy: ZoraPolicy): LLMProvider[] 
     switch (pConfig.type) {
       case 'claude-sdk':
         // SEC-20 / SEC-23: explicit — see the matching comment in cli/index.ts.
-        providers.push(new ClaudeProvider({ config: pConfig, permissionMode: 'default', cwd: workspace, policy }));
+        providers.push(new ClaudeProvider({ config: pConfig, permissionMode: 'default', cwd: workspace, policy, zoraDir: configDir }));
         break;
       case 'gemini-cli':
         providers.push(new GeminiProvider({ config: pConfig, cwd: workspace }));
         break;
       case 'ollama':
-        providers.push(new OllamaProvider({ config: pConfig, cwd: workspace, policy }));
+        providers.push(new OllamaProvider({ config: pConfig, cwd: workspace, policy, zoraDir: configDir }));
         break;
       case 'openai':
         providers.push(new OpenAIProvider({ config: pConfig }));
@@ -187,7 +187,7 @@ async function main() {
     approvalConfigFrom((config as unknown as Record<string, unknown>)['approval']),
   );
 
-  const providers = createProviders(config, policy);
+  const providers = createProviders(config, policy, configDir);
   const orchestrator = new Orchestrator({ config, policy, providers, baseDir: configDir });
 
   // SEC-FIX-2: Register ApprovalQueue before boot() so PolicyEngine has an enforcement

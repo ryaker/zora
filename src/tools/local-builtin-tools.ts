@@ -24,6 +24,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { scrubbedEnv } from '../security/shell-sandbox.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -46,6 +47,12 @@ export interface LocalToolContext {
    * would read `~/.ssh` even though `~/.ssh` is denied. Absent = allow (tests).
    */
   allowPath?: (absPath: string) => boolean;
+  /**
+   * #PRNUM: how to launch a shell command. The provider supplies one built
+   * from policy (OS sandbox + scrubbed env, see security/shell-sandbox.ts).
+   * Absent = plain `bash -c` with a scrubbed environment.
+   */
+  wrapShell?: (command: string) => { file: string; args: string[]; env: NodeJS.ProcessEnv };
 }
 
 const MAX_OUTPUT_CHARS = 30_000;
@@ -224,7 +231,17 @@ const Bash: LocalToolDefinition = {
     const command = requireString(input, 'command');
     const timeout = Math.min(600_000, Math.max(1_000, Number(input['timeout'] ?? 120_000)));
     return new Promise((resolve) => {
-      const child = spawn('bash', ['-c', command], { cwd: ctx.cwd, signal: ctx.signal, timeout });
+      // #PRNUM: never the daemon's full environment, and inside the OS sandbox
+      // when one is available, so an allowed interpreter (`node -e`) cannot
+      // step outside the path and network policy that judged the command line.
+      let launch: { file: string; args: string[]; env: NodeJS.ProcessEnv };
+      try {
+        launch = ctx.wrapShell ? ctx.wrapShell(command) : { file: 'bash', args: ['-c', command], env: scrubbedEnv() };
+      } catch (err) {
+        resolve(`[error] ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      const child = spawn(launch.file, launch.args, { cwd: ctx.cwd, signal: ctx.signal, timeout, env: launch.env });
       let out = '';
       child.stdout.on('data', (d) => { out += String(d); });
       child.stderr.on('data', (d) => { out += String(d); });

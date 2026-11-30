@@ -39,6 +39,7 @@ import { deriveDisallowedTools } from '../security/enforced-sdk-options.js';
 import { toolFilterMatches } from '../security/tool-names.js';
 import { authorizeToolCall, runPostToolUse, type ToolChain } from '../tools/enforced-tool-call.js';
 import { LOCAL_BUILTIN_TOOLS } from '../tools/local-builtin-tools.js';
+import { buildShellSandboxSpec, sandboxModeOf, wrapShellCommand, type SandboxedCommand } from '../security/shell-sandbox.js';
 import { qualifyZoraToolName } from '../tools/zora-mcp-server.js';
 import { ExternalMcpHub, sharedExternalMcpHub } from '../tools/external-mcp-hub.js';
 import { PolicyEngine } from '../security/policy-engine.js';
@@ -55,6 +56,8 @@ export interface OllamaProviderOptions {
   endpoint?: string;
   /** #254: working directory for Bash. Defaults to process.cwd(). */
   cwd?: string;
+  /** #PRNUM: the Zora config dir whose control files the shell sandbox protects (plus ~/.zora always). */
+  zoraDir?: string;
   /**
    * #279: MCP client for `[mcp.servers]` connectors (Gmail, Drive, …). Shared
    * across tasks so each server is started once. Defaults to the process-wide hub.
@@ -116,6 +119,8 @@ export class OllamaProvider implements LLMProvider {
   private readonly _cwd: string;
   private readonly _policy: ZoraPolicy | undefined;
   private readonly _allowPath: (absPath: string) => boolean;
+  /** #PRNUM: OS sandbox for the bash tool, built once from policy. */
+  private readonly _wrapShell: (command: string) => SandboxedCommand;
 
   /** Track active requests by jobId for abort support */
   private readonly _activeRequests: Map<string, AbortController> = new Map();
@@ -147,6 +152,9 @@ export class OllamaProvider implements LLMProvider {
       matchesSensitivePath(p) === null && (engine ? engine.validatePath(p).allowed : true);
     this._circuitBreaker = new CircuitBreaker();
     this._mcpHub = options.mcpHub ?? sharedExternalMcpHub();
+    const sandboxSpec = buildShellSandboxSpec(options.policy, options.zoraDir ? [options.zoraDir] : []);
+    const sandboxMode = sandboxModeOf(options.policy);
+    this._wrapShell = (command: string) => wrapShellCommand(command, sandboxSpec, sandboxMode);
   }
 
 
@@ -339,7 +347,7 @@ export class OllamaProvider implements LLMProvider {
         chainName: t.name,
         description: t.description,
         parameters: t.input_schema,
-        run: (input, signal) => t.run(input, { cwd: this._cwd, signal, allowPath: this._allowPath }),
+        run: (input, signal) => t.run(input, { cwd: this._cwd, signal, allowPath: this._allowPath, wrapShell: this._wrapShell }),
       });
     }
     for (const t of task.customTools ?? []) {
