@@ -40,7 +40,7 @@ import {
   writePolicyFile,
 } from './policy-serializer.js';
 import { createLogger } from '../utils/logger.js';
-import { normalizeToolName, toolFilterMatches, isDriftSafeRead } from './tool-names.js';
+import { normalizeToolName, toolFilterMatches, isDriftSafeRead, isDriftSafeMemoryWrite } from './tool-names.js';
 import { isDriftSafeBrowserCall, isDriftExemptBrowserOpen, zoraBrowserToolName } from '../tools/browser/classify.js';
 
 const log = createLogger('policy-engine');
@@ -855,16 +855,28 @@ export class PolicyEngine {
               // what it found is gated on its own.
               // #298: the same for Zora's browser (reading, and clicks that run
               // unasked) and connector reads. Clicks that ask still ask.
+              // #277 follow-up: Zora's own memory_save is logged, not denied.
+              // Its own gates (validation, save cap, #325 provenance) do not
+              // depend on the goal. But a save off the goal is not evidence of
+              // what Richard asked, so it may not carry his top-trust label:
+              // the same one-way cap #325 applies by origin, applied by drift.
+              // Otherwise a page read mid-chat could plant a "user_instruction"
+              // that every later session trusts most.
+              const ownMemorySave = driftAction === 'unknown' && isDriftSafeMemoryWrite(toolName);
+              if (ownMemorySave && input['source_type'] === 'user_instruction') {
+                input = { ...input, source_type: 'agent_analysis' };
+              }
               const mandate = this._intentCapsuleManager.getActiveCapsule()?.mandate;
-              const readOnly = driftAction === 'unknown'
+              const driftExempt = driftAction === 'unknown'
                 && (isDriftSafeRead(toolName, input) || isDriftSafeBrowserCall(toolName, input)
-                  || isDriftExemptBrowserOpen(toolName, input, mandate));
+                  || isDriftExemptBrowserOpen(toolName, input, mandate)
+                  || ownMemorySave);
               // A call Richard approved moments ago in the PreToolUse gate (it
               // runs before this) has his yes; drift must not undo it. This is
               // a record of an approval, not a prediction, so a path that
               // skipped the gate gets no exemption.
-              const approved = !readOnly && this._approvalGated?.(toolName, input) === true;
-              const destructive = !readOnly && !approved && ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
+              const approved = !driftExempt && this._approvalGated?.(toolName, input) === true;
+              const destructive = !driftExempt && !approved && ['shell_exec_destructive', 'write_file', 'edit_file', 'shell_exec', 'git_push', 'unknown'].includes(driftAction);
               // #298 (review of #305): opening a URL the model composed, off
               // the goal, is how a hijacked Zora would send what it read out
               // (in the query, the path or a subdomain). Not a hard deny, so

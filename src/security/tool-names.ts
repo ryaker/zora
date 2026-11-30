@@ -224,6 +224,25 @@ export function isDriftSafeRead(tool: string, _input?: Record<string, unknown>):
 }
 
 /**
+ * #277 follow-up: Zora's own memory write, for strict goal-drift mode. A chat
+ * job's goal is its first message, so once Richard moved on to another topic
+ * every `memory_save` was a hard deny and Zora could not note what he said.
+ * A save is not a read, but it only touches Zora's own store, and that store
+ * has gates of its own that do not depend on the goal: the validation pipeline
+ * (duplicates, contradictions, at most 10 saves a session) and #325's
+ * provenance cap (a task that is not Richard's cannot label a memory as his
+ * instruction, so a drifted save never outranks what he said).
+ * `memory_forget` is deliberately not here: deleting stays a drift deny.
+ * Pinned to Zora's own server, as with the reads above.
+ */
+export const DRIFT_SAFE_MEMORY_WRITE_TOOLS = ['memory_save'] as const;
+
+export function isDriftSafeMemoryWrite(tool: string): boolean {
+  if (!toolFilterMatches(DRIFT_SAFE_MEMORY_WRITE_TOOLS, tool)) return false;
+  return !tool.includes('__') || toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
+}
+
+/**
  * Leading verbs of a connector tool that only reads (`search_gmail_messages`,
  * `get_events`, `list_files`). Narrower than the scorer's read verbs on
  * purpose (review of #305): `fetch` takes any URL (an exfiltration path),

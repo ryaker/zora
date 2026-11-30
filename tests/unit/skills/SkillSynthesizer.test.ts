@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { SkillSynthesizer, SKILL_THRESHOLD } from '../../../src/skills/SkillSynthesizer.js';
+import { SkillSynthesizer, SKILL_THRESHOLD, extractSkillMarkdown } from '../../../src/skills/SkillSynthesizer.js';
 import { hashContent } from '../../../src/skills/SkillsLock.js';
 import { ApprovalQueue } from '../../../src/core/approval-queue.js';
 
@@ -420,5 +420,54 @@ describe('one allow-session reply covers later skill saves (#233)', () => {
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', { value: tty, configurable: true });
     }
+  });
+});
+
+// ─── Synthesis runs with no tools, and tolerates wrapped replies ──────
+
+describe('skill synthesis on Ollama: no tools, wrapped replies (#277 follow-up)', () => {
+  const longSession = { taskDescription: 'rotate the nightly backup logs', toolCalls: 20, turns: 20 };
+  const SKILL = '---\nname: rotate-backup-logs\ndescription: Rotate nightly backup logs\n---\n## When to use\nNightly.\n';
+
+  function providerReplying(text: string) {
+    const execute = vi.fn(async function* (_task: import('../../../src/types.js').TaskContext) {
+      yield { type: 'text', content: { text } };
+      yield { type: 'done', content: {} };
+    });
+    return { execute, provider: { name: 'fake', execute } as unknown as import('../../../src/types.js').LLMProvider };
+  }
+
+  it('asks the provider for text with no tool surface', async () => {
+    // Before: Ollama offered Bash/Glob/Write, each was denied (no canUseTool),
+    // and the reply had no frontmatter, so every run ended "invalid slug".
+    const { execute, provider } = providerReplying(SKILL);
+    const synth = new SkillSynthesizer({ baseDir: await fs.mkdtemp(path.join(os.tmpdir(), 'zs-')), provider });
+    await synth.synthesize(longSession);
+    const task = execute.mock.calls[0]![0];
+    expect(task.disableTools).toBe(true);
+    expect(task.canUseTool).toBeUndefined();
+  });
+
+  it('saves a skill the model wrapped in a preamble and a code fence', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zs-'));
+    const { provider } = providerReplying(`Here is the skill file:\n\n\`\`\`markdown\n${SKILL}\`\`\`\n`);
+    const synth = new SkillSynthesizer({ baseDir: dir, provider, skipConfirmation: true });
+    await synth.maybeGenerateSkill(longSession);
+    const written = await fs.readFile(path.join(dir, 'skills', 'rotate-backup-logs', 'SKILL.md'), 'utf-8');
+    expect(written.startsWith('---\nname: rotate-backup-logs')).toBe(true);
+    expect(written).not.toContain('```');
+  });
+
+  it('accepts a quoted name', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zs-'));
+    const { provider } = providerReplying(SKILL.replace('name: rotate-backup-logs', 'name: "rotate-backup-logs"'));
+    const synth = new SkillSynthesizer({ baseDir: dir, provider, skipConfirmation: true });
+    await synth.maybeGenerateSkill(longSession);
+    await expect(fs.stat(path.join(dir, 'skills', 'rotate-backup-logs', 'SKILL.md'))).resolves.toBeTruthy();
+  });
+
+  it('extractSkillMarkdown leaves a reply with no frontmatter alone', () => {
+    expect(extractSkillMarkdown('  I saved it with Write.  ')).toBe('I saved it with Write.');
+    expect(extractSkillMarkdown('---\r\nname: a\r\n---\r\nbody')).toBe('---\nname: a\n---\nbody');
   });
 });
