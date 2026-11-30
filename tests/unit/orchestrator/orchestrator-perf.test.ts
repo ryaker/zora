@@ -548,6 +548,24 @@ describe('PERF-06 — custom tools built once at boot', () => {
     expect(fromOwner.updatedInput ?? args).toEqual(args);
   }, 30_000);
 
+  it('#PRNUM: halt denies tools on a running job, refuses new tasks, persists, and resume lifts it', async () => {
+    const o = orchestrator as unknown as {
+      _buildTokenAwareCanUseTool(id: string): (t: string, i: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string; message?: string }>;
+    };
+    const canUse = o._buildTokenAwareCanUseTool('job-h');
+    const signal = new AbortController().signal;
+    expect((await canUse('mcp__zora-tools__memory_search', { query: 'x' }, { signal })).behavior).toBe('allow');
+
+    await orchestrator.halt('test', 'unit');
+    expect((await canUse('mcp__zora-tools__memory_search', { query: 'x' }, { signal })).behavior).toBe('deny');
+    await expect(orchestrator.submitTask({ prompt: 'hello' })).rejects.toThrow(/halted/);
+    expect(fs.existsSync(path.join(testDir, 'state', 'halt.json'))).toBe(true);
+
+    await orchestrator.resume('test');
+    expect(orchestrator.haltStatus().halted).toBe(false);
+    expect((await canUse('mcp__zora-tools__memory_search', { query: 'x' }, { signal })).behavior).toBe('allow');
+  }, 30_000);
+
   it('#202: an unscoped job past token expiry still gets non-path/command tools (expiry must not newly gate every tool)', async () => {
     const o = orchestrator as unknown as {
       _activeTokens: Map<string, { expiresAt: Date }>;

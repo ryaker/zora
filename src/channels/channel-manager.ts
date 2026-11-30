@@ -19,6 +19,8 @@ import type { ChannelApprovalBridge } from './channel-approval-bridge.js';
 import { createLogger } from '../utils/logger.js';
 import { LeakDetector } from '../security/leak-detector.js';
 import type { CapabilitySet } from '../types/channel.js';
+import { parseHaltCommand } from '../security/halt-switch.js';
+import { OWNER_CHANNEL_ROLE } from '../memory/memory-provenance.js';
 import {
   ConversationHistory,
   escapeTags,
@@ -37,6 +39,9 @@ interface TaskSubmittable {
     };
     onEvent: (event: any) => void;
   }): Promise<string>;
+  /** #PRNUM: kill switch. Optional so test doubles need not implement it. */
+  halt?(by: string, reason?: string): Promise<{ cancelled: string[] }>;
+  resume?(by: string): Promise<unknown>;
 }
 
 export class ChannelManager {
@@ -178,6 +183,42 @@ export class ChannelManager {
             action: 'approval_reply',
             status: handled.accepted ? 'ok' : 'blocked',
             metadata: {},
+          });
+          return;
+        }
+      }
+
+      // 1c. #PRNUM: the kill switch. "halt" / "resume" from the owner act at
+      // once and go no further: like approval replies, the command is matched
+      // by a fixed pattern and never reaches an LLM, so it works even when the
+      // quarantine model is down or the agent is misbehaving. Only a
+      // trusted_admin person may flip it; from anyone else (a teammate agent
+      // included) the text continues down the ordinary pipeline as a message.
+      const haltCommand = parseHaltCommand(msg.content);
+      if (haltCommand && this._orchestrator.halt && this._orchestrator.resume) {
+        const who = await this._resolver.resolve(sender, channelId);
+        if (who.role === OWNER_CHANNEL_ROLE && !isTeamAdapter(adapter.name) && !sender.startsWith('team:')) {
+          const by = `${adapter.name}:${sender}`;
+          let reply: string;
+          if (haltCommand === 'halt') {
+            const { cancelled } = await this._orchestrator.halt(by);
+            reply = `🛑 Halted. ${cancelled.length} running task(s) cancelled. No tools will run and no tasks will start until you send "resume".`;
+          } else {
+            await this._orchestrator.resume(by);
+            reply = '▶️ Resumed. Zora is running again.';
+          }
+          await this._audit?.append({
+            adapter: adapter.name,
+            sender,
+            channelId,
+            action: 'halt_command',
+            status: 'ok',
+            metadata: { command: haltCommand },
+          });
+          await adapter.send(msg.from, channelId, reply, {
+            quoteMessageId: msg.id,
+            quoteTimestamp: msg.timestamp.getTime(),
+            quoteAuthor: sender,
           });
           return;
         }

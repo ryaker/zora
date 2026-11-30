@@ -61,6 +61,7 @@ import { FlagManager } from '../steering/flag-manager.js';
 import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
+import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState } from '../security/halt-switch.js';
 import { applyMemoryProvenance, capSourceType, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
@@ -187,6 +188,8 @@ export class Orchestrator {
   private _approvalQueue?: ApprovalQueue; // SEC-FIX-2: wired into policyEngine during boot()
   private _irreversibilityScorer?: IrreversibilityScorerHook; // SEC-27: the other approval-queue consumer
   private _auditLogger!: AuditLogger;
+  /** #PRNUM: owner-operated kill switch; see src/security/halt-switch.ts. */
+  private _haltSwitch!: HaltSwitch;
 
   // Per-job capability tokens (keyed by jobId) for worker isolation enforcement
   private _activeTokens = new Map<string, WorkerCapabilityToken>();
@@ -460,6 +463,16 @@ export class Orchestrator {
     // Wire notifications.enabled + per-event toggles from config
     this._notifications = new NotificationTools(this._config.notifications);
     this._policyEngine = new PolicyEngine(this._policy);
+
+    // #PRNUM: the kill switch. Read before anything can run, so a halt that
+    // was in force before a restart is still in force after it. Watching the
+    // file is how `zora-agent halt` on the command line reaches a running daemon.
+    this._haltSwitch = new HaltSwitch(path.join(this._baseDir, 'state'));
+    this._haltSwitch.watch();
+    this._haltSwitch.onChange((state) => {
+      if (state.halted) void this._cancelAllTasks();
+    });
+    this._policyEngine.setHaltCheck(() => (this._haltSwitch.isHalted() ? HALTED_MESSAGE : null));
     this._policyEngine.startSession(`session_${Date.now()}`);
 
     // ASI01: Create IntentCapsuleManager with per-session signing key
@@ -927,6 +940,7 @@ export class Orchestrator {
       parameters: { agentName: this._config.agent.name },
       result: {},
     });
+
     // SEC-24: these limits are written in Zora's lowercase vocabulary and the
     // SDK calls the tool `Bash`. Until RateLimitHook started matching through
     // toolFilterMatches(), `l.tool === ctx.tool` was false on every real call
@@ -1179,6 +1193,7 @@ export class Orchestrator {
       this._graphClient = null;
     }
 
+    this._haltSwitch?.unwatch();
     // PERF-03: stop watching SOUL.md
     if (this._soulWatcher) {
       try { this._soulWatcher.close(); } catch { /* already closed */ }
@@ -1301,6 +1316,9 @@ export class Orchestrator {
    * @throws If no provider is available or all failover attempts fail.
    */
   async submitTask(options: SubmitTaskOptions): Promise<string> {
+    // #PRNUM: while halted nothing starts: not a channel task, not a routine,
+    // not a subagent. The caller gets a plain error it can show the sender.
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
     const jobId = options.jobId ?? `job_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
     // SEC-10: Create a scoped capability token for this job
@@ -1547,6 +1565,68 @@ export class Orchestrator {
   /** Job IDs currently executing. */
   get activeJobIds(): string[] {
     return [...this._activeJobProviders.keys()];
+  }
+
+  /**
+   * #PRNUM: stop everything. Denies every tool call from now on, cancels every
+   * running task, and refuses new ones until `resume()`. Survives a restart.
+   *
+   * @param by who flipped it, for the audit log (e.g. "slack:U123", "dashboard").
+   * @returns the job IDs that were running and have been cancelled.
+   */
+  async halt(by: string, reason?: string): Promise<{ state: HaltState; cancelled: string[] }> {
+    this._assertBooted();
+    const running = this.activeJobIds;
+    const state = this._haltSwitch.halt(by, reason);
+    // onChange also cancels, but only on a transition; a repeated halt still
+    // sweeps anything that slipped in, and awaiting here lets the caller report it.
+    const cancelled = await this._cancelAllTasks();
+    await this._auditHaltSwitch('halt', by, { reason: reason ?? null, cancelled: cancelled.length ? cancelled : running });
+    return { state, cancelled };
+  }
+
+  /** #PRNUM: lift a halt. Only the owner's own channels reach this. */
+  async resume(by: string): Promise<HaltState> {
+    this._assertBooted();
+    const state = this._haltSwitch.resume(by);
+    await this._auditHaltSwitch('resume', by, {});
+    return state;
+  }
+
+  /** #PRNUM: current kill-switch state. */
+  haltStatus(): HaltState {
+    this._assertBooted();
+    return this._haltSwitch.status();
+  }
+
+  private async _cancelAllTasks(): Promise<string[]> {
+    const ids = this.activeJobIds;
+    const cancelled: string[] = [];
+    for (const id of ids) {
+      try {
+        if (await this.cancelTask(id)) cancelled.push(id);
+      } catch (err) {
+        // Even if abort fails, canUseTool denies every further tool call.
+        log.error({ err, jobId: id }, 'Could not cancel task during halt');
+      }
+    }
+    return cancelled;
+  }
+
+  private async _auditHaltSwitch(action: 'halt' | 'resume', by: string, extra: Record<string, unknown>): Promise<void> {
+    try {
+      await this._auditLogger.log({
+        jobId: 'system',
+        eventType: 'halt_switch',
+        timestamp: new Date().toISOString(),
+        provider: 'system',
+        toolName: action,
+        parameters: { by, ...extra },
+        result: {},
+      });
+    } catch (err) {
+      log.error({ err, action, by }, 'Could not audit halt switch change');
+    }
   }
 
   /**
@@ -2263,6 +2343,7 @@ export class Orchestrator {
     compressor?: ContextCompressor | null,
   ): Promise<string> {
     if (!this._booted) throw new Error('Orchestrator.boot() must be called before _resumeTask');
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
 
     log.info(
       { jobId: context.jobId, historyLength: context.history.length },
@@ -2314,6 +2395,8 @@ export class Orchestrator {
    * Runs fire-and-forget — errors are caught by the caller.
    */
   private async _runExtractionAsync(taskContext: TaskContext): Promise<void> {
+    // #PRNUM: a halt stops background model calls too, not only tools.
+    if (this._haltSwitch?.isHalted()) return;
     // Collect conversation text from job history
     const messages = taskContext.history
       .filter(e => e.type === 'text' || e.type === 'done')
@@ -2680,6 +2763,9 @@ export class Orchestrator {
       },
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
+      // #PRNUM: the kill switch is checked before anything else, on every call.
+      // A task already running when the owner halts gets no further tool.
+      if (this._haltSwitch?.isHalted()) return { behavior: 'deny' as const, message: HALTED_MESSAGE };
       const token = this._activeTokens.get(jobId);
       if (token) {
         // #202: the token's tool allowlist was never consulted on this path.

@@ -432,6 +432,36 @@ program
   .description('Stop the agent daemon')
   .action(async () => stopDaemon());
 
+// #PRNUM: the kill switch from the machine itself. Writes the same state file
+// the daemon watches, so it reaches a running daemon within about a second and
+// also stops `ask`. Same resolution as the daemon: project .zora/ if present.
+function haltStateDir(): string {
+  const projectZora = path.join(process.cwd(), '.zora');
+  const base = fs.existsSync(projectZora) ? projectZora : path.join(os.homedir(), '.zora');
+  return path.join(base, 'state');
+}
+
+program
+  .command('halt')
+  .description('Kill switch: deny every tool call, cancel running tasks, refuse new ones until `resume`')
+  .option('--reason <text>', 'Why, for the audit trail')
+  .action(async (opts: { reason?: string }) => {
+    const { HaltSwitch } = await import('../security/halt-switch.js');
+    const sw = new HaltSwitch(haltStateDir());
+    sw.halt('cli', opts.reason);
+    console.log(`Zora halted. State: ${sw.filePath}. Run \`zora-agent resume\` to lift it.`);
+  });
+
+program
+  .command('resume')
+  .description('Lift a halt set by `halt` or from a channel')
+  .action(async () => {
+    const { HaltSwitch } = await import('../security/halt-switch.js');
+    const sw = new HaltSwitch(haltStateDir());
+    sw.resume('cli');
+    console.log('Zora resumed.');
+  });
+
 // Daemon command group — `daemon start`, `daemon stop`, `daemon status`
 const daemonCmd = program
   .command('daemon')

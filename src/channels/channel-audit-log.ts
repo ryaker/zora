@@ -24,7 +24,7 @@ export interface AuditEntry {
   adapter: string;
   sender: string;
   channelId: string;
-  action: 'intake_allowed' | 'intake_denied' | 'quarantine_flag' | 'tool_call' | 'budget_exhausted' | 'approval_reply';
+  action: 'intake_allowed' | 'intake_denied' | 'quarantine_flag' | 'tool_call' | 'budget_exhausted' | 'approval_reply' | 'halt_command';
   status: 'ok' | 'blocked' | 'error';
   metadata?: Record<string, unknown>;
 }

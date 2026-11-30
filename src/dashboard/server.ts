@@ -46,6 +46,12 @@ export interface DashboardOptions {
   steeringManager: SteeringManager;
   authMonitor: AuthMonitor;
   submitTask?: SubmitTaskFn;
+  /** #PRNUM: kill switch. Routes answer 503 when unset. */
+  haltSwitch?: {
+    halt(by: string, reason?: string): Promise<{ cancelled: string[] }>;
+    resume(by: string): Promise<unknown>;
+    status(): { halted: boolean; by?: string; reason?: string; at?: string };
+  };
   port?: number;
   host?: string;
   /**
@@ -414,6 +420,39 @@ export class DashboardServer {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         res.status(500).json({ ok: false, error: message });
+      }
+    });
+
+    // --- #PRNUM: kill switch ---
+    // Behind the same bearer auth as every /api route. A halted Zora has no
+    // tools, so she cannot call /api/resume on herself.
+
+    this._app.get('/api/halt', (_req, res) => {
+      const sw = this._options.haltSwitch;
+      if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
+      res.json({ ok: true, ...sw.status() });
+    });
+
+    this._app.post('/api/halt', async (req, res) => {
+      const sw = this._options.haltSwitch;
+      if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : undefined;
+      try {
+        const { cancelled } = await sw.halt('dashboard', reason);
+        res.json({ ok: true, halted: true, cancelled });
+      } catch (err) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this._app.post('/api/resume', async (_req, res) => {
+      const sw = this._options.haltSwitch;
+      if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
+      try {
+        await sw.resume('dashboard');
+        res.json({ ok: true, halted: false });
+      } catch (err) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
     });
 

@@ -115,6 +115,8 @@ export class PolicyEngine {
   // ─── Intent Capsule (ASI01) ─────────────────────────────────────
   private _intentCapsuleManager?: IntentCapsuleManager;
   private _auditLogger?: AuditLogger;
+  /** #PRNUM: see setHaltCheck(). */
+  private _haltCheck?: () => string | null;
 
   // ─── ApprovalQueue fallback (SEC-FIX-2) ─────────────────────────
   private _approvalQueue?: ApprovalQueue;
@@ -164,6 +166,17 @@ export class PolicyEngine {
    */
   setIntentCapsuleManager(manager: IntentCapsuleManager): void {
     this._intentCapsuleManager = manager;
+  }
+
+  /**
+   * #PRNUM: the kill switch. When the check returns a message, every
+   * canUseTool built by this engine denies with it, before any other rule.
+   * Living here rather than only in the orchestrator's per-job wrapper is what
+   * covers the heartbeat, extraction and compression loops, which build their
+   * canUseTool straight from the engine.
+   */
+  setHaltCheck(check: () => string | null): void {
+    this._haltCheck = check;
   }
 
   /**
@@ -661,6 +674,10 @@ export class PolicyEngine {
       // (an MCP-qualified name, a provider that reports `bash`) used to skip the
       // path and command validation entirely.
       const tool = normalizeToolName(toolName);
+
+      // #PRNUM: a halted Zora runs nothing, whatever grants or rules say.
+      const halted = this._haltCheck?.();
+      if (halted) return { behavior: 'deny' as const, message: halted };
 
       // Bash / shell commands
       if (tool === 'bash') {

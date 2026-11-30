@@ -276,6 +276,12 @@ async function main() {
       });
       return jobId;
     },
+    // #PRNUM: kill switch for the dashboard.
+    haltSwitch: {
+      halt: (by, reason) => orchestrator.halt(by, reason),
+      resume: (by) => orchestrator.resume(by),
+      status: () => orchestrator.haltStatus(),
+    },
     port: config.steering.dashboard_port ?? 8070,
     host: process.env.ZORA_BIND_HOST,
     projectConfig: config.project,
