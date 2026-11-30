@@ -39,6 +39,8 @@ import { SignalIntakeAdapter } from '../channels/signal/signal-intake-adapter.js
 import { SignalAdapter } from '../channels/signal/signal-adapter.js';
 import { TelegramAdapter } from '../channels/telegram/telegram-adapter.js';
 import { SlackAdapter } from '../channels/slack/slack-adapter.js';
+import { OwnerNotifier } from '../channels/owner-notifier.js';
+import { AuditAnchor } from '../security/audit-anchor.js';
 import { AgentBusClient } from '../integrations/agentbus/agentbus-client.js';
 import { ApprovalQueue, approvalConfigFrom } from '../core/approval-queue.js';
 import { runSecurityAuditSilent } from './security-commands.js';
@@ -297,6 +299,9 @@ async function main() {
   // ERR-21: one per team mailbox channel, stopped on shutdown.
   const teamWatchdogs: BridgeWatchdog[] = [];
   let approvalBridge: ChannelApprovalBridge | undefined;
+  // #PRNUM: Zora's own notices to the owner (audit fingerprint, repeated blocks).
+  let ownerNotifier: OwnerNotifier | undefined;
+  let auditAnchor: AuditAnchor | undefined;
 
   const channelPolicyPath = path.join(configDir, 'config', 'channel-policy.toml');
   if (fs.existsSync(channelPolicyPath)) {
@@ -452,13 +457,15 @@ async function main() {
       // Telegram steering gateway is skipped whenever channel-policy.toml
       // exists, so without this nothing could deliver a question and every
       // flagged action was denied at once.
+      // Owners: the configured approvers, else every trusted_admin on every adapter.
+      const explicit = parseApprovers(config.approval?.approvers);
+      const approvers = explicit.length > 0
+        ? explicit
+        : registry.getUsers()
+            .filter((u) => u.role === 'trusted_admin')
+            .flatMap((u) => channelManager!.getAdapters().map((a) => ({ adapter: a.name, id: u.phone })));
+      ownerNotifier = new OwnerNotifier(approvers, () => channelManager!.getAdapters());
       if (approvalQueue.isEnabled()) {
-        const explicit = parseApprovers(config.approval?.approvers);
-        const approvers = explicit.length > 0
-          ? explicit
-          : registry.getUsers()
-              .filter((u) => u.role === 'trusted_admin')
-              .flatMap((u) => channelManager!.getAdapters().map((a) => ({ adapter: a.name, id: u.phone })));
         approvalBridge = new ChannelApprovalBridge(approvalQueue, approvers, () => channelManager!.getAdapters());
         channelManager.setApprovalBridge(approvalBridge);
         if (approvalBridge.approverCount > 0) {
@@ -472,6 +479,20 @@ async function main() {
     }
   } else {
     log.info('No channel-policy.toml found — multi-channel architecture disabled');
+  }
+
+  // #PRNUM: daily audit-log fingerprint to the owner, so a rewritten log can be
+  // spotted against a copy Zora cannot edit. Needs someone to send it to.
+  if (ownerNotifier && ownerNotifier.ownerCount > 0) {
+    const notifier = ownerNotifier;
+    auditAnchor = new AuditAnchor({
+      logger: orchestrator.auditLogger,
+      stateDir: path.join(configDir, 'state'),
+      notify: (text) => notifier.notify(text),
+    });
+    auditAnchor.start();
+  } else {
+    log.warn('No owner reachable on a channel — daily audit fingerprint disabled');
   }
 
   log.info('Zora daemon is running');
@@ -505,6 +526,7 @@ async function main() {
         }
         // #265: pending approvals cannot be answered once the adapters stop.
         approvalBridge?.detach();
+        auditAnchor?.stop();
         if (channelManager) {
           await channelManager.stop();
         }
