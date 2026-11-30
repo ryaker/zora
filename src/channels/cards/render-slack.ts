@@ -26,6 +26,14 @@ const REPLY_SECTION_CHARS = 2600;
 
 export type SlackBlock = Record<string, unknown>;
 
+/**
+ * #329: action_id prefix on card choice buttons. Deliberately unlike the
+ * approval prefix (`zora_approval:`); the adapter routes on it, so a choice
+ * press can only ever become a message.
+ */
+export const CARD_CHOICE_ACTION = 'zora_choice:';
+export const CARD_CHOICE_BLOCK = 'zora_choices';
+
 export interface SlackCardMessage {
   /** Notification and screen-reader text. */
   text: string;
@@ -128,6 +136,21 @@ function renderBlock(block: CardBlock): SlackBlock {
       return { type: 'divider' };
     case 'note':
       return { type: 'context', elements: [{ type: 'mrkdwn', text: markdownToMrkdwn(block.text) }] };
+    case 'buttons':
+      // The action_id is built here from a fixed prefix and an index, never
+      // from model text, so it can't take the approval prefix. The value is
+      // the label itself: a press sends what the person saw.
+      return {
+        type: 'actions',
+        block_id: CARD_CHOICE_BLOCK,
+        elements: block.options.map((o, i) => ({
+          type: 'button',
+          action_id: `${CARD_CHOICE_ACTION}${i}`,
+          text: { type: 'plain_text', text: o.label },
+          value: o.label,
+          ...(o.primary ? { style: 'primary' } : {}),
+        })),
+      };
   }
 }
 

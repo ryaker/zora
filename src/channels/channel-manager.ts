@@ -211,7 +211,9 @@ export class ChannelManager {
       // 1b. #265: an approval reply from an approver is answered here and
       // goes no further. Only gate-allowed senders get this far, and the
       // bridge also checks the sender against the approver list.
-      if (this._approvals) {
+      // #329: a card button press never answers an approval: its label was
+      // written by the model, so "Yes" on a card is not the owner's yes.
+      if (this._approvals && !msg.fromCardButton) {
         const handled = await this._approvals.tryHandle(adapter, msg);
         if (handled.consumed) {
           await this._audit?.append({
@@ -232,7 +234,8 @@ export class ChannelManager {
       // quarantine model is down or the agent is misbehaving. Only a
       // trusted_admin person may flip it; from anyone else (a teammate agent
       // included) the text continues down the ordinary pipeline as a message.
-      const haltCommand = parseHaltCommand(msg.content);
+      // #329: nor does a card button flip the kill switch, either way.
+      const haltCommand = msg.fromCardButton ? null : parseHaltCommand(msg.content);
       if (haltCommand && this._orchestrator.halt && this._orchestrator.resume) {
         const who = await this._resolver.resolve(sender, channelId);
         if (who.role === OWNER_CHANNEL_ROLE && !isTeamAdapter(adapter.name) && !sender.startsWith('team:')) {

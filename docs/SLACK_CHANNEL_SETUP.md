@@ -52,8 +52,16 @@ the reply she is already sending). No Slack setting is needed.
 Cards are built from Zora's own small catalog (`src/channels/cards/`), never
 from Block Kit the model writes. Her text is escaped, so a card can't
 `@channel`, `@here` or mention anyone, and links are shown only for https URLs.
-Cards have no buttons yet. If Slack refuses a card, the same content is sent
-as plain text.
+If Slack refuses a card, the same content is sent as plain text.
+
+A card can offer up to five choice buttons. A tap comes back to Zora as an
+ordinary message from whoever tapped, with the button's label as its text,
+and goes through the same policy gate, quarantine and role as typed text. The
+first tap answers the card: the buttons are replaced by "<you> picked: …".
+Choice buttons can never approve anything or flip the kill switch: a tap on a
+button labelled "yes" or "halt" is not your yes or your halt, because Zora
+wrote the label. Approvals keep their own buttons (above). Uses the same
+Interactivity setting as approvals.
 
 ## Conversations
 

@@ -26,7 +26,9 @@ export function createShowCardTool(onCard: (card: ReplyCard) => void): CustomToo
     description:
       'Show your reply as a formatted card in this chat (Slack). Use it when the answer is structured: '
       + 'a schedule, a comparison, a set of facts, a status, results with sources. Not for short conversational answers. '
-      + 'Blocks: text (Markdown), fields (label/value pairs), list, table (at most one), divider, note (small muted line). '
+      + 'Blocks: text (Markdown), fields (label/value pairs), list, table (at most one), divider, note (small muted line), '
+      + 'buttons (up to 5 short choices; a tap comes back to you as a message from whoever tapped, with the label as its text, '
+      + 'so word each label as what that person would say, e.g. "Move it to 3pm"). Buttons are only choices: they never approve anything. '
       + 'Call it once, before your final reply; a later call replaces the card. Still write your reply text: '
       + 'a sentence or two that introduces the card, shown above it and in notifications. Do not repeat the card in the text.',
     input_schema: replyCardJsonSchema(),

@@ -20,6 +20,8 @@ function blockToText(block: CardBlock): string {
       return '---';
     case 'note':
       return `(${block.text})`;
+    case 'buttons':
+      return `Options: ${block.options.map((o) => o.label).join(' / ')}`;
   }
 }
 

@@ -8,7 +8,7 @@
  * Block Kit itself: it can only use the components below, every one is
  * checked here, and the renderer decides what reaches Slack.
  *
- * The catalog is meant to grow (Rich wants charts and model-generated
+ * The catalog is meant to grow (Rich wants charts and richer model-generated
  * interactive cards later). A new component is one more member of
  * `CardBlockSchema`, one case in each renderer, and nothing else.
  *
@@ -61,8 +61,22 @@ const NoteBlockSchema = z.object({
   text: z.string().min(1).max(300),
 }).strict();
 
+/**
+ * #329 part 2: choices the person can tap. A press is sent back to Zora as a
+ * message from whoever pressed it, with the label as its text: exactly what
+ * they saw, nothing hidden behind it. It is never an approval.
+ */
+const ButtonsBlockSchema = z.object({
+  type: z.literal('buttons'),
+  options: z.array(z.object({
+    label: z.string().min(1).max(60),
+    primary: z.boolean().optional(),
+  }).strict()).min(1).max(5),
+}).strict();
+
 export const CardBlockSchema = z.discriminatedUnion('type', [
   TextBlockSchema,
+  ButtonsBlockSchema,
   FieldsBlockSchema,
   ListBlockSchema,
   TableBlockSchema,
@@ -79,7 +93,17 @@ export const ReplyCardSchema = z.object({
   if (tables.length > 1) {
     ctx.addIssue({ code: 'custom', path: ['blocks'], message: 'use at most one table per card' });
   }
+  // One set of choices per card: a press answers the card, and the buttons go.
+  if (card.blocks.filter((b) => b.type === 'buttons').length > 1) {
+    ctx.addIssue({ code: 'custom', path: ['blocks'], message: 'use at most one buttons block per card' });
+  }
   for (const [i, b] of card.blocks.entries()) {
+    if (b.type === 'buttons') {
+      const labels = b.options.map((o) => o.label.trim().toLowerCase());
+      if (new Set(labels).size !== labels.length) {
+        ctx.addIssue({ code: 'custom', path: ['blocks', i, 'options'], message: 'button labels must differ' });
+      }
+    }
     if (b.type !== 'table') continue;
     const width = b.columns.length;
     b.rows.forEach((row, r) => {
