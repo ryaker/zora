@@ -202,9 +202,12 @@ program
       process.exit(1);
     }
 
-    // #325: same baseDir as `halt`/`resume` and the daemon, so a halt set
-    // there is seen here (it lives in <baseDir>/state/halt.json).
-    const orchestrator = new Orchestrator({ config, policy, providers, skipChannels: true, baseDir: configDir });
+    // #325: read the halt from the same place `halt`/`resume` and the daemon
+    // use (<configDir>/state). Only the halt file moves: sessions stay where
+    // `ask` has always written them.
+    const orchestrator = new Orchestrator({
+      config, policy, providers, skipChannels: true, haltStateDir: path.join(configDir, 'state'),
+    });
     await orchestrator.boot();
 
     let exitCode = 0;

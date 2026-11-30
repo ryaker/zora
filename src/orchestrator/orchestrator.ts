@@ -133,6 +133,12 @@ export interface OrchestratorOptions {
   baseDir?: string;
   /** Skip channel adapters (Signal/Telegram). Use in one-shot `ask` mode. */
   skipChannels?: boolean;
+  /**
+   * #325: where the kill switch's halt.json lives, if not `<baseDir>/state`.
+   * `ask` keeps its sessions under ~/.zora but must see the halt that
+   * `zora-agent halt` wrote to the project's .zora/state.
+   */
+  haltStateDir?: string;
 }
 
 export interface SubmitTaskOptions {
@@ -173,6 +179,7 @@ export class Orchestrator {
   private readonly _config: ZoraConfig;
   private readonly _policy: ZoraPolicy;
   private readonly _baseDir: string;
+  private readonly _haltStateDir?: string;
   private readonly _skipChannels: boolean;
   private readonly _providers: LLMProvider[];
 
@@ -286,6 +293,7 @@ export class Orchestrator {
     this._policy = options.policy;
     this._providers = options.providers;
     this._baseDir = options.baseDir ?? path.join(os.homedir(), '.zora');
+    this._haltStateDir = options.haltStateDir;
     this._skipChannels = options.skipChannels ?? false;
     this._skillSynthesizer = new SkillSynthesizer({ baseDir: this._baseDir });
   }
@@ -480,7 +488,7 @@ export class Orchestrator {
     // #325: the kill switch. Read before anything can run, so a halt that
     // was in force before a restart is still in force after it. Watching the
     // file is how `zora-agent halt` on the command line reaches a running daemon.
-    this._haltSwitch = new HaltSwitch(path.join(this._baseDir, 'state'));
+    this._haltSwitch = new HaltSwitch(this._haltStateDir ?? path.join(this._baseDir, 'state'));
     this._haltSwitch.watch();
     this._haltSwitch.onChange((state) => {
       if (state.halted) void this._cancelAllTasks();
