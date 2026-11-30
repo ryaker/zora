@@ -62,8 +62,8 @@ import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
 import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
-import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState, type HaltResult } from '../security/halt-switch.js';
-import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
+import { HaltSwitch, HaltedError, HALTED_MESSAGE, parseHaltCommand, type HaltState, type HaltResult } from '../security/halt-switch.js';
+import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, OWNER_CHANNEL_ROLE, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
@@ -1108,6 +1108,29 @@ export class Orchestrator {
     const capability = await this._capabilityResolver.resolve(msg.from.phoneNumber, msg.channelId);
     if (!capability || capability.allowedTools.length === 0) {
       log.warn({ sender: msg.from.phoneNumber }, '[signal] No capability — denied');
+      return;
+    }
+
+    // #325: this legacy Signal intake runs alongside ChannelManager's in the
+    // daemon, so it must treat the kill switch the same way: the owner's
+    // "halt"/"resume" flips the switch and never becomes a task. Anyone else's
+    // falls through to the normal path, which refuses while halted.
+    const haltCommand = parseHaltCommand(msg.content);
+    if (haltCommand && capability.role === OWNER_CHANNEL_ROLE && !msg.from.phoneNumber.startsWith('team:')) {
+      const by = `signal:${msg.from.phoneNumber}`;
+      // Both intakes may see the same message; only the one that changes the
+      // state replies, so the owner gets one confirmation.
+      const wasHalted = this.haltStatus().halted;
+      if (haltCommand === 'halt' && !wasHalted) {
+        const { cancelled } = await this.halt(by);
+        await this._signalGateway.send(msg.from, msg.channelId,
+          `🛑 Halted. ${cancelled.length} running task(s) cancelled. No tools will run and no tasks will start until you send "resume".`,
+        ).catch(() => { /* suppress send errors */ });
+      } else if (haltCommand === 'resume' && wasHalted) {
+        await this.resume(by);
+        await this._signalGateway.send(msg.from, msg.channelId, '▶️ Resumed. Zora is running again.')
+          .catch(() => { /* suppress send errors */ });
+      }
       return;
     }
 
@@ -2265,6 +2288,7 @@ export class Orchestrator {
     steps: WorkflowStep[],
     opts?: DispatchCallOptions,
   ): Promise<DispatchResult> {
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
     await this._ensureTLCI();
     return this._tlciDispatcher!.dispatch(steps, opts ?? {});
   }
@@ -2302,6 +2326,10 @@ export class Orchestrator {
       // Pass a policy validator derived from ZoraPolicy so fileOp respects the same
       // allowed_paths/denied_paths as the main execution surface.
       async (step) => {
+        // #325: Tier-1 steps write files without a canUseTool, so each checks
+        // the switch itself; a plan admitted before a halt stops here. Tier 2/3
+        // go through submitTask, which already refuses.
+        if (this._haltSwitch?.isHalted()) throw new HaltedError();
         const classifiedStep = step as WorkflowStep & { suggestedCodeTool?: string };
         const result = await runCodeToolStep({
           id: step.id,
