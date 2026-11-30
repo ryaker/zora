@@ -82,7 +82,81 @@ export function sanitizeDetail(detail: string): string {
   return flat.length > 200 ? `${flat.slice(0, 199)}…` : flat;
 }
 
-export type ApprovalSendFn = (message: string) => Promise<void | number>;
+/**
+ * #327: the structured form of a question, for transports that can show it
+ * as buttons (Slack Block Kit). `text` is always the full plain-text question
+ * too, so a transport that can't show buttons loses nothing.
+ */
+export interface ApprovalPrompt {
+  token: string;
+  /** The question without the reply instructions (what a button UI shows). */
+  body: string;
+  /** One line saying how to answer by typing, shown under the buttons. */
+  replyHint: string;
+  /** The answers to offer, in order. Labels are fixed strings, never page text. */
+  choices: Array<{ decision: ApprovalDecision; label: string; style?: 'primary' | 'danger' }>;
+}
+
+export type ApprovalSendFn = (message: string, prompt?: ApprovalPrompt) => Promise<void | number>;
+
+/** #327: what is waiting, for a short reply that names no token. */
+export interface PendingSummary {
+  token: string;
+  tool: string;
+  detail?: string;
+}
+
+/**
+ * #327: a reply typed with one thumb (or dictated): "yes", "no",
+ * "yes session", "yes F9T7". The words are a fixed list and anything else in
+ * the message makes it not a short reply at all, so an ordinary sentence that
+ * happens to start with "yes" goes to the pipeline as before.
+ */
+const YES_WORDS = new Set(['yes', 'y', 'yep', 'yeah', 'yup', 'ok', 'okay', 'k', 'sure', 'approve', 'approved',
+  'allow', 'allowed', 'accept', 'go', 'do it', 'go ahead', 'confirm', 'confirmed', '👍', '✅']);
+const NO_WORDS = new Set(['no', 'n', 'nope', 'nah', 'deny', 'denied', 'block', 'reject', 'cancel', "don't",
+  'dont', 'decline', '👎', '❌', '🚫']);
+const SCOPE_WORDS: Record<string, ApprovalDecision> = {
+  once: 'allow', session: 'allow-session', always: 'allow-session', job: 'allow-session',
+  '30m': 'allow-30m', '30': 'allow-30m', rule: 'allow-rule',
+};
+const FILLER_WORDS = new Set(['please', 'pls', 'thanks', 'thank', 'you', 'thx', 'for', 'the', 'this', 'min', 'mins', 'minutes', 'to']);
+
+export interface ShortReply {
+  decision: ApprovalDecision;
+  /** Full token (`ZORA-XXXX`) when the reply named one. */
+  token?: string;
+}
+
+export function parseShortReply(text: string): ShortReply | null {
+  const t = text.trim().toLowerCase().replace(/[.!?,]+$/g, '').replace(/\s+/g, ' ');
+  if (!t || t.length > 60) return null;
+  // Longest leading phrase wins, so "go ahead" is not read as "go" + "ahead".
+  const lead = [...YES_WORDS, ...NO_WORDS]
+    .filter((w) => t === w || t.startsWith(`${w} `))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!lead) return null;
+  const yes = YES_WORDS.has(lead);
+  let decision: ApprovalDecision = yes ? 'allow' : 'deny';
+  let token: string | undefined;
+  for (const word of t.slice(lead.length).trim().split(' ').filter(Boolean)) {
+    const scope = SCOPE_WORDS[word];
+    if (scope) {
+      // "no session" is still just no: a scope only ever widens a yes.
+      if (yes) decision = scope;
+      continue;
+    }
+    if (FILLER_WORDS.has(word)) continue;
+    // Token alphabet as _generateToken: no 0, 1, I or O.
+    const tok = /^(?:zora-)?([a-hj-np-z2-9]{4})$/.exec(word);
+    if (tok && !token) {
+      token = `ZORA-${tok[1]!.toUpperCase()}`;
+      continue;
+    }
+    return null;
+  }
+  return token ? { decision, token } : { decision };
+}
 
 export class ApprovalQueue {
   private readonly _pending = new Map<string, PendingApproval>();
@@ -367,29 +441,53 @@ export class ApprovalQueue {
     };
   }
 
-  private async _sendApprovalRequest(entry: PendingApproval): Promise<void | number> {
-    const timeoutMin = Math.round(this._config.timeoutMs / 60_000);
-    const message =
-      `⚠️ *Zora Action Approval Required*\n\n` +
-      `Action: \`${entry.tool}\`\n` +
-      (entry.detail ? `What: ${entry.detail}\n` : '') +
-      `Task: \`${entry.action}\`\n` +
-      `Risk: ${entry.score}/100 (${this._riskLabel(entry.score)})\n` +
-      `Job: \`${entry.jobId}\`\n` +
-      `Token: \`${entry.id}\`\n\n` +
-      // #265: shown without the slash, which Slack would swallow; the parser
-      // accepts it with or without.
-      `Reply with:\n` +
-      `  approve ${entry.id} allow — approve once\n` +
-      (entry.rule ? `  approve ${entry.id} allow-rule — approve this and later matching actions in this job: ${entry.rule.description}\n` : '') +
-      `  approve ${entry.id} allow-30m — approve this tool in this job (30 min)\n` +
-      `  approve ${entry.id} allow-session — approve this tool in this job for the session\n` +
-      `  approve ${entry.id} deny — block this action\n\n` +
-      // #315: say when, not only how long: a reply read hours later should
-      // be able to tell at a glance whether it is still open.
-      `Auto-denies at ${formatClock(entry.expiresAt)} (${timeoutMin} minutes).`;
+  /** #327: the requests still waiting, oldest first. */
+  listPending(): PendingSummary[] {
+    return [...this._pending.values()]
+      .sort((x, y) => x.createdAt - y.createdAt)
+      .map((e) => ({ token: e.id, tool: e.tool, ...(e.detail ? { detail: e.detail } : {}) }));
+  }
 
-    return this._sendFn!(message);
+  /**
+   * #327: the question, built once for every transport. Richard answers from
+   * his phone, often driving, so the plain-text form leads with what will
+   * happen and asks for a one-word reply; Slack shows the same body with
+   * buttons. The token stays in the body: it names the request in a "yes
+   * F9T7" reply when several are waiting, and in the audit trail.
+   */
+  buildPrompt(entry: PendingApproval): { text: string; prompt: ApprovalPrompt } {
+    const timeoutMin = Math.round(this._config.timeoutMs / 60_000);
+    const short = entry.id.slice('ZORA-'.length);
+    // The `What:` and `Token: \`…\`` labels are relied on by the security
+    // tests that prove a page label cannot add lines or fake a token (#298).
+    const body =
+      `⚠️ *Zora needs your OK*\n` +
+      `What: ${entry.detail ?? `use ${entry.tool}`}\n` +
+      `Tool: \`${entry.tool}\` · Risk ${entry.score}/100 (${this._riskLabel(entry.score)}) · Task: \`${entry.action}\`\n` +
+      `Job: \`${entry.jobId}\` · Token: \`${entry.id}\`` +
+      (entry.rule ? `\nRule on offer: ${entry.rule.description}` : '');
+    const expires = `Expires at ${formatClock(entry.expiresAt)} (${timeoutMin} minutes).`;
+    const replyHint =
+      `Reply *yes* to allow once, *no* to block, or *yes session* to allow this tool for the rest of the job` +
+      (entry.rule ? `, or *yes rule* to allow this and later matching actions` : '') +
+      `. If several are waiting, add the code: *yes ${short}*. ${expires}`;
+    const choices: ApprovalPrompt['choices'] = [
+      { decision: 'allow', label: 'Allow once', style: 'primary' },
+      ...(entry.rule ? [{ decision: 'allow-rule' as const, label: 'Allow + rule' }] : []),
+      { decision: 'allow-session', label: 'Allow for this job' },
+      { decision: 'deny', label: 'Deny', style: 'danger' as const },
+    ];
+    return {
+      // #265: the full form (`approve ZORA-X allow`) still parses, slash
+      // optional; it is no longer printed because nobody should have to type it.
+      text: `${body}\n\n${replyHint}`,
+      prompt: { token: entry.id, body, replyHint, choices },
+    };
+  }
+
+  private async _sendApprovalRequest(entry: PendingApproval): Promise<void | number> {
+    const { text, prompt } = this.buildPrompt(entry);
+    return this._sendFn!(text, prompt);
   }
 
   private _riskLabel(score: number): string {

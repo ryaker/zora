@@ -4,7 +4,7 @@
  * description, the token had expired, and the text reached the model.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { ApprovalQueue, DEFAULT_APPROVAL_CONFIG } from '../../../src/core/approval-queue.js';
+import { ApprovalQueue, DEFAULT_APPROVAL_CONFIG, parseShortReply } from '../../../src/core/approval-queue.js';
 import { ChannelApprovalBridge } from '../../../src/channels/channel-approval-bridge.js';
 import { describeError } from '../../../src/channels/channel-manager.js';
 import type { IChannelAdapter } from '../../../src/channels/channel-adapter.js';
@@ -42,12 +42,12 @@ async function ask(queue: ApprovalQueue, a: ReturnType<typeof slack>) {
 describe('#315 parsing the line as the question prints it', () => {
   const q = new ApprovalQueue({ ...DEFAULT_APPROVAL_CONFIG, enabled: true });
 
-  it('accepts each printed line verbatim', async () => {
+  it('#327: every reply the question suggests parses', async () => {
     const { queue, a } = setup();
     const { token, question, result } = await ask(queue, a);
-    const lines = question.split('\n').filter((l) => l.trim().startsWith(`approve ${token}`)).map((l) => l.trim());
-    expect(lines.length).toBeGreaterThanOrEqual(4);
-    for (const line of lines) expect(queue.parseApprovalCommand(line), line).not.toBeNull();
+    const suggested = [...question.matchAll(/\*(yes[^*]*|no)\*/g)].map((m) => m[1]!);
+    expect(suggested).toEqual(expect.arrayContaining(['yes', 'no', 'yes session', `yes ${token.slice(5)}`]));
+    for (const reply of suggested) expect(parseShortReply(reply), reply).not.toBeNull();
     queue.handleReply(token, 'deny');
     expect(await result).toBe(false);
   });
@@ -68,7 +68,7 @@ describe('#315 parsing the line as the question prints it', () => {
   it('prints when the request expires, not only how long', async () => {
     const { queue, a } = setup();
     const { question, token } = await ask(queue, a);
-    expect(question).toMatch(/Auto-denies at \d{1,2}:\d{2}\s?[AP]M \(\d+ minutes\)/);
+    expect(question).toMatch(/Expires at \d{1,2}:\d{2}\s?[AP]M \(\d+ minutes\)/);
     queue.handleReply(token, 'deny');
   });
 

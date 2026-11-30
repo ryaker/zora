@@ -23,8 +23,26 @@
  *    not a human approver.
  *  - Fail closed: no approver reachable means the send handler reports 0
  *    deliveries and the queue denies at once.
+ *
+ * #327: approving must not need typing. Richard answers from his phone, often
+ * driving, and copying a token out of a Slack message is not a security
+ * property, only friction. Two ways in now, each keeping the properties that
+ * matter (only an approver can answer, an answer applies to one pending
+ * request, and nothing an LLM reads or writes can answer):
+ *  - Buttons, where the adapter can show them (Slack). A button press arrives
+ *    as a platform interaction event over the adapter's authenticated
+ *    connection, carrying the presser's platform user ID; it cannot be
+ *    produced by posting a message, so text injected anywhere cannot press it.
+ *    `handleAction()` checks the presser against the approver list and the
+ *    token against the pending requests.
+ *  - A one-word reply ("yes", "no", "yes session") in a direct message from an
+ *    approver, parsed by a fixed word list (`parseShortReply`). It is only
+ *    taken as an answer when something is actually waiting; with several
+ *    waiting it must name one ("yes F9T7"), and the confirmation says what was
+ *    approved. With nothing waiting, "yes" is ordinary chat and goes on to the
+ *    pipeline.
  */
-import { formatClock, type ApprovalQueue } from '../core/approval-queue.js';
+import { formatClock, parseShortReply, type ApprovalDecision, type ApprovalPrompt, type ApprovalQueue, type PendingSummary } from '../core/approval-queue.js';
 import type { ChannelMessage, ChannelIdentity } from '../types/channel.js';
 import type { IChannelAdapter } from './channel-adapter.js';
 import { createLogger } from '../utils/logger.js';
@@ -68,6 +86,11 @@ export function parseApprovers(raw: unknown): ApproverIdentity[] {
   return out;
 }
 
+const DECISIONS: readonly ApprovalDecision[] = ['allow', 'deny', 'allow-30m', 'allow-session', 'allow-rule'];
+function isDecision(value: string): value is ApprovalDecision {
+  return (DECISIONS as readonly string[]).includes(value);
+}
+
 export class ChannelApprovalBridge {
   private readonly _approvers: ApproverIdentity[];
 
@@ -85,7 +108,7 @@ export class ChannelApprovalBridge {
 
   /** Register this bridge as the queue's transport. */
   attach(): void {
-    this._queue.setSendHandler((message) => this._broadcast(message));
+    this._queue.setSendHandler((message, prompt) => this._broadcast(message, prompt));
     log.info({ approvers: this._approvers.length }, 'ApprovalQueue wired to channel adapters');
   }
 
@@ -108,7 +131,9 @@ export class ChannelApprovalBridge {
     // #315: anything that tries to answer an approval is ours, parsed or not.
     // Before, a reply the parser rejected went to the model, which read it as
     // a stranger asking for permissions and refused at length.
-    if (!cmd && !this._queue.looksLikeApprovalReply(msg.content)) return { consumed: false };
+    if (!cmd && !this._queue.looksLikeApprovalReply(msg.content)) {
+      return this._tryShortReply(adapter, msg);
+    }
 
     if (!this.isApprover(adapter.name, msg.from.phoneNumber)) {
       log.warn({ adapter: adapter.name, sender: msg.from.phoneNumber }, 'Approval reply from a non-approver — refused');
@@ -122,9 +147,87 @@ export class ChannelApprovalBridge {
       return { consumed: true, accepted: false };
     }
 
+    const target = this._queue.listPending().find((p) => p.token === cmd.token);
     const resolved = this._queue.handleReply(cmd.token, cmd.decision);
-    await this._safeSend(adapter, msg.from, msg.channelId, resolved ? `✅ ${cmd.token}: ${cmd.decision}` : this._notOpen(cmd.token));
+    await this._safeSend(adapter, msg.from, msg.channelId,
+      resolved && target ? this.outcomeText(target, cmd.decision) : this._notOpen(cmd.token));
     return { consumed: true, accepted: resolved };
+  }
+
+  /**
+   * #327: "yes" / "no" / "yes session" / "yes F9T7" from an approver, in a
+   * direct message, while something is waiting. Anything else is not ours.
+   */
+  private async _tryShortReply(adapter: IChannelAdapter, msg: ChannelMessage): Promise<{ consumed: boolean; accepted?: boolean }> {
+    // A group channel is a conversation with other people in it; a bare
+    // "yes" there is not addressed to the approval prompt, which only ever
+    // goes by direct message.
+    if (msg.channelType !== 'direct') return { consumed: false };
+    if (!this.isApprover(adapter.name, msg.from.phoneNumber)) return { consumed: false };
+    const reply = parseShortReply(msg.content);
+    if (!reply) return { consumed: false };
+    const pending = this._queue.listPending();
+    if (pending.length === 0) return { consumed: false };
+
+    let target: PendingSummary | undefined;
+    if (reply.token) {
+      target = pending.find((p) => p.token === reply.token);
+      if (!target) {
+        await this._safeSend(adapter, msg.from, msg.channelId,
+          `${this._notOpen(reply.token)}\n${this._waitingList(pending)}`);
+        return { consumed: true, accepted: false };
+      }
+    } else if (pending.length === 1) {
+      target = pending[0];
+    } else {
+      await this._safeSend(adapter, msg.from, msg.channelId,
+        `${pending.length} requests are waiting, so tell me which one.\n${this._waitingList(pending)}`);
+      return { consumed: true, accepted: false };
+    }
+
+    const resolved = this._queue.handleReply(target!.token, reply.decision);
+    await this._safeSend(adapter, msg.from, msg.channelId,
+      resolved ? this.outcomeText(target!, reply.decision) : this._notOpen(target!.token));
+    return { consumed: true, accepted: resolved };
+  }
+
+  /**
+   * #327: a button press from an adapter that shows the question with
+   * buttons. The adapter supplies the presser's platform ID from the
+   * interaction event itself; ChannelManager has already run the policy gate.
+   * Returns the line the adapter shows in place of the buttons.
+   */
+  async handleAction(adapterName: string, presserId: string, token: string, decision: string): Promise<{ accepted: boolean; text: string }> {
+    if (!this.isApprover(adapterName, presserId)) {
+      log.warn({ adapter: adapterName, sender: presserId }, 'Approval button from a non-approver — refused');
+      return { accepted: false, text: '⛔ You are not an approver for this Zora.' };
+    }
+    if (!isDecision(decision)) {
+      log.warn({ adapter: adapterName, decision }, 'Approval button with an unknown decision — refused');
+      return { accepted: false, text: '⚠️ I didn\'t recognise that button. Nothing was approved.' };
+    }
+    const target = this._queue.listPending().find((p) => p.token === token);
+    if (!target || !this._queue.handleReply(token, decision)) {
+      return { accepted: false, text: this._notOpen(token) };
+    }
+    return { accepted: true, text: this.outcomeText(target, decision) };
+  }
+
+  /** #327: say what was approved, in words, so a wrong "yes" is visible at once. */
+  outcomeText(target: PendingSummary, decision: ApprovalDecision): string {
+    const what = target.detail ?? target.tool;
+    switch (decision) {
+      case 'deny': return `🚫 Blocked: ${what} (${target.token})`;
+      case 'allow-session': return `✅ Allowed for the rest of this job: ${what} (${target.token}), and later uses of ${target.tool} in it`;
+      case 'allow-30m': return `✅ Allowed for 30 minutes: ${what} (${target.token}), and later uses of ${target.tool} in this job`;
+      case 'allow-rule': return `✅ Allowed, with its rule: ${what} (${target.token})`;
+      default: return `✅ Allowed once: ${what} (${target.token})`;
+    }
+  }
+
+  private _waitingList(pending: PendingSummary[]): string {
+    const lines = pending.slice(0, 5).map((p) => `• *yes ${p.token.slice(5)}* for ${p.detail ?? p.tool}`);
+    return `Waiting:\n${lines.join('\n')}`;
   }
 
   /** #315: a short, plain answer for a token that is no longer waiting. */
@@ -136,17 +239,31 @@ export class ChannelApprovalBridge {
     return `⚠️ ${token} for ${what} ${why} at ${formatClock(e.endedAt)}, so I didn't do it. Ask me again and I'll ask you again.`;
   }
 
-  private async _broadcast(message: string): Promise<number> {
+  private async _broadcast(message: string, prompt?: ApprovalPrompt): Promise<number> {
     const adapters = new Map(this._adapters().filter((a) => isHumanAdapter(a.name)).map((a) => [a.name, a]));
     let delivered = 0;
     for (const approver of this._approvers) {
       const adapter = adapters.get(approver.adapter);
       if (!adapter) continue;
       const to: ChannelIdentity = { type: approver.adapter, phoneNumber: approver.id, isLinkedDevice: false };
-      if (await this._safeSend(adapter, to, 'direct', message)) delivered++;
+      // #327: with buttons where the adapter can show them.
+      const ok = prompt && adapter.sendApprovalPrompt
+        ? await this._safeSendPrompt(adapter, to, prompt, message)
+        : await this._safeSend(adapter, to, 'direct', message);
+      if (ok) delivered++;
     }
     if (delivered === 0) log.warn('No approver reachable on any channel — the request will be denied');
     return delivered;
+  }
+
+  private async _safeSendPrompt(adapter: IChannelAdapter, to: ChannelIdentity, prompt: ApprovalPrompt, text: string): Promise<boolean> {
+    try {
+      await adapter.sendApprovalPrompt!(to, prompt, text);
+      return true;
+    } catch (err) {
+      log.warn({ adapter: adapter.name, errName: err instanceof Error ? err.name : typeof err }, 'Approval prompt with buttons failed — sending as text');
+      return this._safeSend(adapter, to, 'direct', text);
+    }
   }
 
   private async _safeSend(adapter: IChannelAdapter, to: ChannelIdentity, channelId: string, text: string): Promise<boolean> {

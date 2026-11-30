@@ -6,6 +6,20 @@
  */
 
 import { ChannelIdentity, ChannelMessage } from '../types/channel.js';
+import type { ApprovalPrompt } from '../core/approval-queue.js';
+
+/**
+ * #327: a button press on an approval question. `fromId` is the presser's
+ * platform user ID as the platform's interaction event reports it, never
+ * anything taken from message text.
+ */
+export interface ApprovalAction {
+  fromId: string;
+  /** "direct" for a DM, else the platform channel ID — as ChannelMessage. */
+  channelId: string;
+  token: string;
+  decision: string;
+}
 
 export interface SendOptions {
   /** Original message ID for quoting/replying (used by Telegram and other platforms) */
@@ -70,4 +84,19 @@ export interface IChannelAdapter {
    * the returned status is relayed to the platform, which is what drives retry.
    */
   handleWebhook?(request: Request): Promise<Response>;
+
+  /**
+   * #327: send an approval question with buttons. Optional: an adapter
+   * without it gets the plain-text question through `send()`, answered by a
+   * typed reply. `text` is the full plain-text question, for notifications and
+   * clients that can't show buttons.
+   */
+  sendApprovalPrompt?(to: ChannelIdentity, prompt: ApprovalPrompt, text: string): Promise<void>;
+
+  /**
+   * #327: register the handler for approval button presses. It resolves to the
+   * line the adapter shows in place of the buttons. Only adapters that
+   * implement `sendApprovalPrompt` need this.
+   */
+  onApprovalAction?(handler: (action: ApprovalAction) => Promise<string>): void;
 }

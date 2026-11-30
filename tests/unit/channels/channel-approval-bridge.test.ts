@@ -107,8 +107,9 @@ describe('#265 ChannelApprovalBridge through ChannelManager', () => {
     // #265 review: Slack refuses to send a DM starting with an unregistered
     // `/approve`, so the question must ask for, and the parser must take, the
     // slashless form.
+    // #327: the question now asks for "yes"; the full form still parses.
     const { token, result } = await ask();
-    expect(slack.sent[0]!.text).toContain(`approve ${token} allow`);
+    expect(slack.sent[0]!.text).toContain('Reply *yes*');
     expect(slack.sent[0]!.text).not.toContain('/approve');
     await inbound(slack, msg(RICH, `approve ${token} allow`));
     expect(await result).toBe(true);
