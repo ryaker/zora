@@ -176,3 +176,34 @@ describe('ssh private keys', () => {
     }
   });
 });
+
+// Real enforcement on macOS (the self-hosted CI runner, and Richard's Mac).
+const seatbeltWorks = process.platform === 'darwin'
+  && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0;
+
+describe.skipIf(!seatbeltWorks)('Seatbelt enforcement (macOS)', () => {
+  function run(script: string): { status: number | null; out: string } {
+    const w = wrapShellCommand(script, buildShellSandboxSpec(policy(), [zoraDir]), 'required');
+    const r = spawnSync(w.file, w.args, { env: w.env, encoding: 'utf8' });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  }
+  it('ordinary commands still work (ls, node, git --version)', () => {
+    const r = run(`ls ${allowed} && node -e "console.log(1+1)" && git --version`);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('2');
+  });
+  it('an allowed interpreter can write inside allowed_paths', () => {
+    expect(run(`node -e "require('fs').writeFileSync('${allowed}/ok.txt','x')"`).status).toBe(0);
+    expect(fs.existsSync(path.join(allowed, 'ok.txt'))).toBe(true);
+  });
+  it('node -e cannot rewrite the audit log or write the halt state', () => {
+    const audit = path.join(zoraDir, 'audit', 'audit.jsonl');
+    expect(run(`node -e "require('fs').writeFileSync('${audit}','forged')"`).status).not.toBe(0);
+    expect(fs.readFileSync(audit, 'utf8')).toContain('genesis');
+    expect(run(`node -e "require('fs').writeFileSync('${zoraDir}/state/halt.json','{}')"`).status).not.toBe(0);
+  });
+  it('cannot write outside allowed paths', () => {
+    expect(run(`echo x > ${root}/outside.txt`).status).not.toBe(0);
+    expect(fs.existsSync(path.join(root, 'outside.txt'))).toBe(false);
+  });
+});
