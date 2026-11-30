@@ -39,7 +39,8 @@ src/
   memory/         # MemoryManager tiers, StructuredMemory, extraction/validation pipelines,
                   # ContextCompressor, salience scoring, observer + reflector workers, plan cache
   channels/       # ChannelManager pipeline, policy gate, capability resolver, quarantine,
-                  # signal/ and telegram/ adapters, webhook server
+                  # signal/, slack/ and telegram/ adapters, webhook server,
+                  # cards/ (#329: reply-card catalog → Slack Block Kit / plain text)
   steering/       # mid-task steering messages, flags, Telegram gateway
   teams/          # multi-agent teams: mailbox, agent loader, Gemini bridge, PR lifecycle
   skills/         # skill loader/installer, SkillSynthesizer, SkillsLock, auditor + scanner,

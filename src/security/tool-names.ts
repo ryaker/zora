@@ -213,6 +213,10 @@ export const DRIFT_SAFE_READ_TOOLS = [
   'browser_back',
   'browser_screenshot',
   'browser_close',
+  // #329: not a read, but it changes nothing either: it lays out the reply
+  // Zora is already sending to the person she is answering. Checked against
+  // the card catalog; it can't send, write or reach anyone new.
+  'show_card',
 ] as const;
 
 export function isDriftSafeRead(tool: string, _input?: Record<string, unknown>): boolean {

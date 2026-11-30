@@ -7,6 +7,7 @@
 
 import { ChannelIdentity, ChannelMessage } from '../types/channel.js';
 import type { ApprovalPrompt } from '../core/approval-queue.js';
+import type { ReplyCard } from './cards/card-schema.js';
 
 /**
  * #327: a button press on an approval question. `fromId` is the presser's
@@ -84,6 +85,20 @@ export interface IChannelAdapter {
    * the returned status is relayed to the platform, which is what drives retry.
    */
   handleWebhook?(request: Request): Promise<Response>;
+
+  /**
+   * #329: send a reply laid out as a card. Optional: only an adapter with it
+   * offers the model the `show_card` tool. `text` is the model's reply text
+   * (possibly empty); the adapter shows it with the card and uses it for the
+   * notification. Routing and threading are as `send()`.
+   */
+  sendCard?(
+    to: ChannelIdentity,
+    channelId: string,
+    text: string,
+    card: ReplyCard,
+    options?: SendOptions,
+  ): Promise<void>;
 
   /**
    * #327: send an approval question with buttons. Optional: an adapter

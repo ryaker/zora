@@ -25,6 +25,9 @@
  * URL under Socket Mode). Without it Slack refuses the press on the client,
  * and a typed "yes" / "no" still works.
  *
+ * #329: a reply can carry a card (`sendCard`), rendered to Block Kit from
+ * Zora's small card catalog; see src/channels/cards/.
+ *
  * Credentials (bot token xoxb-…, app token xapp-…) are never read here; the
  * caller passes them in. Under OneCLI they are placeholders and the gateway
  * injects the real tokens; if HTTPS_PROXY is set the SDK clients route through
@@ -38,6 +41,8 @@ import type { Agent } from 'node:http';
 import { ChannelIdentity, ChannelMessage } from '../../types/channel.js';
 import type { ApprovalAction, IChannelAdapter, SendOptions } from '../channel-adapter.js';
 import type { ApprovalPrompt } from '../../core/approval-queue.js';
+import type { ReplyCard } from '../cards/card-schema.js';
+import { renderCardForSlack, escapeSlack, CARD_CHOICE_ACTION, CARD_CHOICE_BLOCK } from '../cards/render-slack.js';
 import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('slack-adapter');
@@ -109,6 +114,8 @@ export class SlackAdapter implements IChannelAdapter {
    * must not overwrite "✅ Allowed" with "not a request I'm waiting on".
    */
   private readonly _outcomes = new Map<string, string>();
+  /** #329: cards whose choice buttons have been pressed (first press wins). */
+  private readonly _answeredCards = new Set<string>();
 
   constructor(botToken: string, appToken: string, options: SlackAdapterOptions = {}) {
     const agent = slackProxyAgent();
@@ -185,10 +192,15 @@ export class SlackAdapter implements IChannelAdapter {
     }
     try {
       const body = args.body;
-      if (!body || body.type !== 'block_actions' || !this._approvalHandler) return;
+      if (!body || body.type !== 'block_actions') return;
       const action = Array.isArray(body.actions) ? body.actions[0] : undefined;
       const actionId = typeof action?.action_id === 'string' ? action.action_id : '';
-      if (!actionId.startsWith(APPROVAL_ACTION)) return;
+      // #329: a card choice is a message from the presser, never an approval.
+      if (actionId.startsWith(CARD_CHOICE_ACTION)) {
+        await this._onCardChoice(body, action);
+        return;
+      }
+      if (!actionId.startsWith(APPROVAL_ACTION) || !this._approvalHandler) return;
       const userId = body.user?.id;
       const token = action.value;
       if (typeof userId !== 'string' || typeof token !== 'string') return;
@@ -231,29 +243,103 @@ export class SlackAdapter implements IChannelAdapter {
     }
   }
 
+  /**
+   * #329: a press on one of Zora's card buttons. It becomes an ordinary
+   * inbound message from the presser, whose text is the label they saw, so
+   * the policy gate, quarantine and the presser's own role all apply as if
+   * they had typed it. The first press answers the card: the buttons are
+   * replaced by what was picked, so the choice can't run twice.
+   */
+  private async _onCardChoice(body: any, action: any): Promise<void> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const userId = body.user?.id;
+    const label = action?.text?.text;
+    // value is the label (render-slack.ts); a mismatch is not our button.
+    if (typeof userId !== 'string' || typeof label !== 'string' || action?.value !== label) return;
+    const channel: string | undefined = body.channel?.id ?? body.container?.channel_id;
+    const ts: string | undefined = body.message?.ts ?? body.container?.message_ts;
+    if (!channel || !ts || !this._handler) return;
+
+    const key = `${channel}:${ts}`;
+    if (this._answeredCards.has(key)) return;
+    remember(this._answeredCards, key, SEEN_LIMIT);
+
+    const blocks = Array.isArray(body.message?.blocks) ? body.message.blocks : [];
+    try {
+      await this._web.chat.update({
+        channel,
+        ts,
+        text: body.message?.text ?? label,
+        blocks: [
+          ...blocks.filter((b: any) => b?.block_id !== CARD_CHOICE_BLOCK), // eslint-disable-line @typescript-eslint/no-explicit-any
+          { type: 'context', elements: [{ type: 'mrkdwn', text: `<@${userId}> picked: ${escapeSlack(label)}` }] },
+        ],
+      });
+    } catch (err) {
+      log.warn({ err }, '[slack] Could not mark the card answered');
+    }
+
+    const isDM = channel.startsWith('D');
+    // Zora's card sits in a thread (or is the thread root); the reply goes there.
+    const threadTs: string = body.message?.thread_ts ?? ts;
+    if (!isDM) remember(this._threads, `${channel}:${threadTs}`, THREAD_LIMIT);
+    await this._handler({
+      id: threadTs,
+      from: { type: 'slack', phoneNumber: userId, isLinkedDevice: false },
+      channelId: isDM ? 'direct' : channel,
+      channelType: isDM ? 'direct' : 'group',
+      content: label,
+      timestamp: new Date(),
+      fromCardButton: true,
+    });
+  }
+
   async send(
     to: ChannelIdentity,
     channelId: string,
     content: string,
     options?: SendOptions,
   ): Promise<void> {
-    let target = channelId;
-    let threadTs: string | undefined;
-    if (channelId === 'direct') {
-      const opened = await this._web.conversations.open({ users: to.phoneNumber });
-      const id = opened.channel?.id;
-      if (!id) throw new Error('[slack] conversations.open returned no channel');
-      target = id;
-    } else {
-      // Reply in the thread of the message we are answering.
-      threadTs = options?.quoteMessageId;
-      if (threadTs) remember(this._threads, `${target}:${threadTs}`, THREAD_LIMIT);
-    }
-
+    const { target, threadTs } = await this._resolveTarget(to, channelId, options);
     for (const text of chunk(content)) {
       await this._web.chat.postMessage({ channel: target, text, thread_ts: threadTs });
     }
     log.info({ channel: target, chars: content.length }, '[slack] Response sent');
+  }
+
+  /**
+   * #329: a reply with a card, as one message: the reply text leads, the card
+   * follows. The blocks come only from renderCardForSlack, which escapes the
+   * model's text and builds every link itself.
+   */
+  async sendCard(
+    to: ChannelIdentity,
+    channelId: string,
+    text: string,
+    card: ReplyCard,
+    options?: SendOptions,
+  ): Promise<void> {
+    const { target, threadTs } = await this._resolveTarget(to, channelId, options);
+    const message = renderCardForSlack(text, card);
+    await this._web.chat.postMessage({ channel: target, text: message.text, blocks: message.blocks, thread_ts: threadTs });
+    log.info({ channel: target, blocks: message.blocks.length }, '[slack] Card reply sent');
+  }
+
+  /** Where a reply goes: the DM channel, or the thread of the message answered. */
+  private async _resolveTarget(
+    to: ChannelIdentity,
+    channelId: string,
+    options?: SendOptions,
+  ): Promise<{ target: string; threadTs?: string }> {
+    if (channelId === 'direct') {
+      const opened = await this._web.conversations.open({ users: to.phoneNumber });
+      const id = opened.channel?.id;
+      if (!id) throw new Error('[slack] conversations.open returned no channel');
+      return { target: id };
+    }
+    // Reply in the thread of the message we are answering.
+    const threadTs = options?.quoteMessageId;
+    if (threadTs) remember(this._threads, `${channelId}:${threadTs}`, THREAD_LIMIT);
+    return { target: channelId, threadTs };
   }
 
   private async _onEvent(

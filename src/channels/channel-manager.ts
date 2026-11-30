@@ -18,6 +18,8 @@ import { ChannelAuditLog } from './channel-audit-log.js';
 import type { ChannelApprovalBridge } from './channel-approval-bridge.js';
 import { createLogger } from '../utils/logger.js';
 import { LeakDetector } from '../security/leak-detector.js';
+import type { ReplyCard } from './cards/card-schema.js';
+import { cardToText } from './cards/render-text.js';
 import type { CapabilitySet } from '../types/channel.js';
 import { haltReply, parseHaltCommand } from '../security/halt-switch.js';
 import { OWNER_CHANNEL_ROLE } from '../memory/memory-provenance.js';
@@ -38,6 +40,8 @@ interface TaskSubmittable {
       capability: any;
     };
     onEvent: (event: any) => void;
+    /** #329: set only when the adapter can show cards. */
+    onReplyCard?: (card: ReplyCard) => void;
   }): Promise<string>;
   /** #325: kill switch. Optional so test doubles need not implement it. */
   halt?(by: string, reason?: string): Promise<{ state?: { persisted?: boolean }; cancelled: string[] }>;
@@ -207,7 +211,9 @@ export class ChannelManager {
       // 1b. #265: an approval reply from an approver is answered here and
       // goes no further. Only gate-allowed senders get this far, and the
       // bridge also checks the sender against the approver list.
-      if (this._approvals) {
+      // #329: a card button press never answers an approval: its label was
+      // written by the model, so "Yes" on a card is not the owner's yes.
+      if (this._approvals && !msg.fromCardButton) {
         const handled = await this._approvals.tryHandle(adapter, msg);
         if (handled.consumed) {
           await this._audit?.append({
@@ -228,7 +234,8 @@ export class ChannelManager {
       // quarantine model is down or the agent is misbehaving. Only a
       // trusted_admin person may flip it; from anyone else (a teammate agent
       // included) the text continues down the ordinary pipeline as a message.
-      const haltCommand = parseHaltCommand(msg.content);
+      // #329: nor does a card button flip the kill switch, either way.
+      const haltCommand = msg.fromCardButton ? null : parseHaltCommand(msg.content);
       if (haltCommand && this._orchestrator.halt && this._orchestrator.resume) {
         const who = await this._resolver.resolve(sender, channelId);
         if (who.role === OWNER_CHANNEL_ROLE && !isTeamAdapter(adapter.name) && !sender.startsWith('team:')) {
@@ -323,6 +330,7 @@ export class ChannelManager {
       // chat message is not reduced to an empty goal.
       log.info({ sender, goalLength: intent.goal.length, role: capability.role, shareOriginal, earlierTurns: earlier.length }, 'Executing channel-sourced task');
 
+      let card = undefined as ReplyCard | undefined;
       const response = await this._orchestrator.submitTask({
         prompt: shareOriginal
           ? buildChannelPrompt(intent.goal, adapter.name, msg.content, formatHistoryForZora(earlier, adapter.name))
@@ -335,15 +343,27 @@ export class ChannelManager {
         onEvent: (_event) => {
           // Progress updates could be sent here if desired
         },
+        // #329: only a channel that can show a card is offered show_card.
+        ...(adapter.sendCard ? { onReplyCard: (c: ReplyCard) => { card = c; } } : {}),
       });
 
       // #306: remember the exchange only once a task ran and produced a reply.
-      if (shareOriginal && response) {
-        this._history.record(historyKey, msg.content, response);
+      // #329: a card is part of what Zora said, so a follow-up can refer to it.
+      if (shareOriginal && (response || card)) {
+        this._history.record(historyKey, msg.content, card ? [response, cardToText(card)].filter(Boolean).join('\n\n') : response);
       }
 
       // 5. Response Gateway: Send result back through the adapter
-      if (response) {
+      if (card && adapter.sendCard) {
+        const quote = { quoteMessageId: msg.id, quoteTimestamp: msg.timestamp.getTime(), quoteAuthor: sender };
+        try {
+          await adapter.sendCard(msg.from, channelId, response ?? '', card, quote);
+        } catch (err) {
+          // A card the platform refuses must not lose the reply: send it as text.
+          log.warn({ err, adapter: adapter.name }, 'Card reply failed; sending as text');
+          await adapter.send(msg.from, channelId, [response, cardToText(card)].filter(Boolean).join('\n\n'), quote);
+        }
+      } else if (response) {
         await adapter.send(msg.from, channelId, response, {
           quoteMessageId: msg.id,
           quoteTimestamp: msg.timestamp.getTime(),

@@ -28,6 +28,13 @@ export interface ChannelMessage {
   attachments?: string[];    // File paths of downloaded attachments
   /** PM Zora only: routing target project name, set by SignalIntakeAdapter */
   project?: string;
+  /**
+   * #329: the message is a press on one of Zora's own card buttons; `content`
+   * is the button's label. Set only by an adapter from the platform's
+   * interaction event. A press is the presser speaking, never an approval or
+   * a halt/resume command: the model wrote the label.
+   */
+  fromCardButton?: boolean;
 }
 
 export interface CapabilitySet {

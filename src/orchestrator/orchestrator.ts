@@ -72,6 +72,8 @@ import { SKILL_JUDGE_SYSTEM_PROMPT, type ReviewFn } from '../skills/skill-vetter
 import type { AcquireOptions } from '../skills/skill-acquirer.js';
 import { createSubagentTools } from '../tools/subagent-tool.js';
 import { createTranscribeTool } from '../tools/transcribe-tool.js';
+import { createShowCardTool } from '../tools/show-card-tool.js';
+import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
 import { createBrowserTools } from '../tools/browser/browser-tools.js';
 import { ValidationPipeline } from '../memory/validation-pipeline.js';
@@ -166,6 +168,11 @@ export interface SubmitTaskOptions {
     /** Raw channel message — kept for contextual logging only. INVARIANT-4: never passed to the privileged LLM prompt. */
     channelMessage?: ChannelMessage;
   };
+  /**
+   * #329: the channel can show a reply card. Adds a per-task `show_card` tool
+   * whose card is handed here, for the channel to send with this task's reply.
+   */
+  onReplyCard?: (card: ReplyCard) => void;
   /**
    * #325: task origin for memory provenance, set only by internal submitters.
    * Subagent and workflow tools are built once at boot and cannot see which
@@ -1497,7 +1504,9 @@ export class Orchestrator {
       grants: options.grants,
       origin,
       errorBudget,
-      customTools,
+      // #329: show_card is per task (its card belongs to this task's reply),
+      // so it is added here rather than to the boot-time set.
+      customTools: options.onReplyCard ? [...customTools, createShowCardTool(options.onReplyCard)] : customTools,
       // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
       // parsed and then dropped: no provider ever received them.
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),

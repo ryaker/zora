@@ -17,7 +17,12 @@ import type { CapabilitySet } from '../types/channel.js';
  * (MEMORY_READ_TOOLS in channel-identity-registry.ts), so there is one source
  * of truth for them.
  */
-export const CHANNEL_ALWAYS_ALLOWED_TOOLS = ['check_permissions'] as const;
+export const CHANNEL_ALWAYS_ALLOWED_TOOLS = [
+  'check_permissions',
+  // #329: lays out the reply Zora is already sending; it only exists on a task
+  // whose channel can show cards. Pinned to Zora's own server.
+  'mcp__zora-tools__show_card',
+] as const;
 
 /** Allowlist for a channel task. An empty set stays empty: that is how "denied" is expressed. */
 export function withChannelBaseline(tools: readonly string[]): Set<string> {
