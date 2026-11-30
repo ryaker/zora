@@ -158,3 +158,24 @@
 - Proposal: file items 1 to 3 as `agent:todo` with WSJF lines. None change authorization semantics.
 - Critique (reviewer): pending.
 - Decision issue: #193 (this entry); follow-ups filed after merge.
+
+## 2026-11-30 — Weekly round: WATCHLIST releases + productivity patterns (#205)
+- Sources: GitHub releases API for every WATCHLIST repo, read Nov 30, 2026; release notes for NanoClaw v2026.11.0, DeepSeek Harness v0.2.3-alpha.3, OpenBot v1.2.3, OpenCode v2.4.3, Claude Agent SDK v0.3.332. Nimble MCP was unavailable (401), so no Nimble requests; 10 GitHub API list calls plus 6 release-body calls. `meetopenbot/openbot` returned no releases.
+- Release changes:
+  1. **NanoClaw v2026.11.0** (stable, Nov 20): OneCLI 1.45 gives each agent group only its model key, other keys go to groups you choose; OneCLI DB gets its own password (the release calls the old state a critical hole); agents can create agents from templates; Cursor provider; richer `send_card`. Relevance: **adopt-check**. Confirm our NanoClaw install is on stable and the OneCLI step was done (operator action, not a Zora code change).
+  2. **Claude Agent SDK v0.3.332** (Nov 25): new `PreSkillShellCommand` hook event; `Query.setPermissionMode()` now resolves `{ mode }` (breaks code typed as `Promise<void>`); `tool_result_meta[].rewritten_by_plugin`. Relevance: **watch**. Zora's `permissionMode: 'default'` invariant is unaffected, but check our pinned version before bumping, and consider whether `PreSkillShellCommand` should feed the skill scanner's hook chain.
+  3. **OpenBot v1.2.3** (Nov 29, three patch releases in 3 days): per-Bot "computer", plugin grants with read indexes, custom MCP server token header. Relevance: **watch** (grants model resembles #233).
+  4. **OpenCode v2.4.3**: Desktop "Automations" view lists scheduled and event-driven automations across servers, shows which session each wakes, pause/resume/delete. Relevance: **adopt idea** (see proposal).
+  5. **DeepSeek Harness v0.2.3-alpha.3**: experimental IM plugin (task agents from group/private chats), connectors tab to add and test custom MCP servers, trajectory view showing which system-prompt and tool changes applied at that moment. Relevance: **watch**; the trajectory view is a useful audit-UX reference.
+  6. **OpenClaw v2026.11.12 / .11 / 2026.12.1-beta.2**: release bodies only link to external notes (not read this round). Relevance: **watch**; read the changelog next round.
+  7. **OneCLI v2.20.0, OpenAI Agents JS 0.22.0, Hermes canary v0.23.5, NVIDIA Auto Ontology (daily commits)**: no notes read; **ignore** this round.
+- Productivity patterns (#205), from what the notes above show, not a full survey:
+  - *Routine visibility*: OpenCode's Automations page makes scheduled work inspectable and pausable in one place. Zora has routines (`src/routines/`) but, as far as checked here, no single list-and-pause surface; unverified against the dashboard code.
+  - *Trajectory explanation*: DeepSeek shows which instructions and tools were active at each step. Zora's hash-chained audit log has the data; a "why was this allowed" view is the gap.
+  - *Template-created agents* (NanoClaw): reduces setup friction for per-job agents, relevant to #233 per-job grants.
+- Proposals (one-line each; WSJF indicative):
+  1. **Routines list/pause command + dashboard card** (`zora-agent routine list|pause|resume`, shows next run and last result) — BV5 TC3 RR2 / size3 = 3.3. Verify first what already exists.
+  2. **"Why allowed" trace for a tool call** in the audit viewer (policy rule, grant, hook results) — BV6 TC3 RR5 / size4 = 3.5. Read-only; no authorization change.
+  3. **Agent SDK bump check**: confirm pinned version and the `setPermissionMode` typing change — BV3 TC4 RR4 / size1 = 11.0 (a check, not a feature).
+- Critique (reviewer): pending.
+- Decision issue: none; file the three `agent:todo` items after merge (no spend or policy change involved).
