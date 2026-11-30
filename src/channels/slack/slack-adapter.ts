@@ -103,6 +103,12 @@ export class SlackAdapter implements IChannelAdapter {
   private _approvalHandler: ((action: ApprovalAction) => Promise<string>) | null = null;
   private readonly _seen = new Set<string>();
   private readonly _threads = new Set<string>();
+  /**
+   * #327 review: the first outcome shown on each approval message. A second
+   * press that lands before the buttons are gone finds nothing waiting; it
+   * must not overwrite "✅ Allowed" with "not a request I'm waiting on".
+   */
+  private readonly _outcomes = new Map<string, string>();
 
   constructor(botToken: string, appToken: string, options: SlackAdapterOptions = {}) {
     const agent = slackProxyAgent();
@@ -192,12 +198,24 @@ export class SlackAdapter implements IChannelAdapter {
       // as its channel so the policy gate judges it like a message there.
       const channelId = channel && channel.startsWith('D') ? 'direct' : String(channel ?? 'unknown');
 
-      const outcome = await this._approvalHandler({
+      const key = channel && ts ? `${channel}:${ts}` : undefined;
+      const fresh = await this._approvalHandler({
         fromId: userId,
         channelId,
         token,
         decision: actionId.slice(APPROVAL_ACTION.length),
       });
+      // Only a decision (✅ / 🚫) is kept; a refusal or error never hides one.
+      const terminal = /^(✅|🚫)/u.test(fresh);
+      const shown = key ? this._outcomes.get(key) : undefined;
+      const outcome = !terminal && shown ? shown : fresh;
+      if (key && terminal && !shown) {
+        this._outcomes.set(key, fresh);
+        if (this._outcomes.size > SEEN_LIMIT) {
+          const oldest = this._outcomes.keys().next().value;
+          if (oldest !== undefined) this._outcomes.delete(oldest);
+        }
+      }
 
       if (channel && ts) {
         const question = Array.isArray(body.message?.blocks) ? body.message.blocks.filter((b: any) => b?.type === 'section').slice(0, 1) : []; // eslint-disable-line @typescript-eslint/no-explicit-any

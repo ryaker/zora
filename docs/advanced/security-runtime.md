@@ -172,12 +172,12 @@ What: open https://example.com/ (not a link on a page Zora read)
 Tool: mcp__zora-tools__browser_open · Risk 85/100 (high) · Task: browse_off_goal
 Job: session_1796014198479 · Token: ZORA-F9T7
 
-Reply yes to allow once, no to block, or yes session to allow this tool for
-the rest of the job. If several are waiting, add the code: yes F9T7.
+Reply yes to allow once, no to block, or yes session to also allow this
+tool's lower-risk uses (under 65) for the rest of the job. If several are waiting, add the code: yes F9T7.
 Expires at 6:32 AM (30 minutes).
 ```
 
-On Slack the same question carries buttons (Allow once / Allow for this job /
+On Slack the same question carries buttons (Allow once / Allow + job /
 Deny); see `docs/SLACK_CHANNEL_SETUP.md`. `yes 30m` and the full form
 `approve ZORA-F9T7 allow|deny|allow-30m|allow-session` also work.
 

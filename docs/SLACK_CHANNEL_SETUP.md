@@ -15,8 +15,10 @@ Messages go through the same ChannelManager pipeline as Signal/Telegram: identit
 ## Approvals (#327)
 
 When Zora needs your OK she sends you a DM that says what she wants to do,
-with buttons: **Allow once**, **Allow for this job** (this tool, for the rest
-of this job), **Allow + rule** when the action offers one, and **Deny**. One
+with buttons: **Allow once**, **Allow + job** (this action, plus later uses of
+the same tool in this job that score below the approval threshold; anything as
+risky as this one still asks), **Allow + rule** when the action offers one,
+and **Deny**. One
 tap answers; the buttons are then replaced with what you chose.
 
 You can also type a single word in the DM, which works the same on Signal and

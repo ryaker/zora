@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ChannelManager } from '../../../src/channels/channel-manager.js';
 import { ChannelApprovalBridge } from '../../../src/channels/channel-approval-bridge.js';
-import { ApprovalQueue, DEFAULT_APPROVAL_CONFIG, parseShortReply, type ApprovalPrompt } from '../../../src/core/approval-queue.js';
+import { ApprovalQueue, DEFAULT_APPROVAL_CONFIG, parseShortReply, replyCode, type ApprovalPrompt } from '../../../src/core/approval-queue.js';
 import { SlackAdapter, type SlackSocket, type SlackWeb } from '../../../src/channels/slack/slack-adapter.js';
 import type { ApprovalAction, IChannelAdapter } from '../../../src/channels/channel-adapter.js';
 import type { ChannelMessage } from '../../../src/types/channel.js';
@@ -349,5 +349,74 @@ describe('#327 review: a late "yes" never lands on a newer request', () => {
     await vi.waitFor(() => expect(queue.getPendingCount()).toBe(1));
     expect(await bridge.tryHandle(a, dm(RICH, 'no'))).toEqual({ consumed: true, accepted: true });
     expect(await second).toBe(false);
+  });
+});
+
+describe('#327 review follow-ups', () => {
+  it('only declared scope words count: "yes constructor" is not a reply', () => {
+    for (const w of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(parseShortReply(`yes ${w}`)).toBeNull();
+    }
+  });
+
+  it('a code that is also a reply word is printed with its prefix, and that form selects it', () => {
+    expect(replyCode('ZORA-RULE')).toBe('zora-rule');
+    expect(replyCode('ZORA-F9T7')).toBe('F9T7');
+    expect(parseShortReply(`yes ${replyCode('ZORA-RULE')}`)).toEqual({ decision: 'allow', token: 'ZORA-RULE' });
+    expect(parseShortReply('yes rule')).toEqual({ decision: 'allow-rule' });
+  });
+
+  it('allow-rule on a request without a rule reports once, not "with its rule"', async () => {
+    const queue = new ApprovalQueue({ ...DEFAULT_APPROVAL_CONFIG, enabled: true, timeoutMs: 5_000 });
+    const a = textAdapter();
+    const bridge = new ChannelApprovalBridge(queue, [{ adapter: 'signal', id: RICH }], () => [a]);
+    bridge.attach();
+    const r = queue.request({ action: 'x', score: 85, jobId: 'j1', tool: 'T', detail: 'do T' });
+    await vi.waitFor(() => expect(queue.getPendingCount()).toBe(1));
+    await bridge.tryHandle(a, dm(RICH, 'yes rule'));
+    expect(await r).toBe(true);
+    expect(a.sent.at(-1)).toMatch(/^✅ Allowed once: do T/);
+  });
+
+  it('the job-scope choice says it only covers lower-risk uses', async () => {
+    const queue = new ApprovalQueue({ ...DEFAULT_APPROVAL_CONFIG, enabled: true, timeoutMs: 5_000, flagThreshold: 65 });
+    let text = '';
+    let prompt: ApprovalPrompt | undefined;
+    queue.setSendHandler(async (t, p) => { text = t; prompt = p; return 1; });
+    void queue.request({ action: 'x', score: 85, jobId: 'j1', tool: 'T' });
+    await vi.waitFor(() => expect(text).not.toBe(''));
+    expect(text).toContain('lower-risk uses (under 65)');
+    expect(prompt!.choices.find((c) => c.decision === 'allow-session')!.label).toContain('< 65');
+    queue.handleReply(prompt!.token, 'deny');
+  });
+
+  it('Slack: a second press after an approval keeps showing the approval', async () => {
+    const listeners: Record<string, (a: any) => void> = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const socket: SlackSocket = {
+      on: vi.fn((ev: string, l: (a: any) => void) => { listeners[ev] = l; }), // eslint-disable-line @typescript-eslint/no-explicit-any
+      start: vi.fn().mockResolvedValue(undefined),
+      disconnect: vi.fn().mockResolvedValue(undefined),
+    };
+    const web = {
+      auth: { test: vi.fn().mockResolvedValue({ user_id: 'UBOT' }) },
+      conversations: { open: vi.fn().mockResolvedValue({ channel: { id: 'D999' } }) },
+      chat: { postMessage: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) },
+    } satisfies SlackWeb;
+    const adapter = new SlackAdapter('x', 'y', { socket, web });
+    await adapter.start();
+    const handler = vi.fn()
+      .mockResolvedValueOnce('✅ Allowed once: x (ZORA-F9T7)')
+      .mockResolvedValueOnce("⚠️ ZORA-F9T7 isn't a request I'm waiting on.");
+    adapter.onApprovalAction(handler);
+    const press = () => listeners['interactive']!({
+      ack: vi.fn(),
+      body: { type: 'block_actions', user: { id: RICH }, channel: { id: 'D999' }, message: { ts: '1.2', blocks: [] },
+        actions: [{ action_id: 'zora_approval:allow', value: 'ZORA-F9T7' }] },
+    });
+    press();
+    await vi.waitFor(() => expect(web.chat.update).toHaveBeenCalledTimes(1));
+    press();
+    await vi.waitFor(() => expect(web.chat.update).toHaveBeenCalledTimes(2));
+    expect((web.chat.update.mock.calls[1]![0] as { text: string }).text).toBe('✅ Allowed once: x (ZORA-F9T7)');
   });
 });

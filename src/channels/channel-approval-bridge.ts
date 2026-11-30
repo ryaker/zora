@@ -42,7 +42,7 @@
  *    approved. With nothing waiting, "yes" is ordinary chat and goes on to the
  *    pipeline.
  */
-import { formatClock, parseShortReply, type ApprovalDecision, type ApprovalPrompt, type ApprovalQueue, type PendingSummary } from '../core/approval-queue.js';
+import { formatClock, parseShortReply, replyCode, type ApprovalDecision, type ApprovalPrompt, type ApprovalQueue, type PendingSummary } from '../core/approval-queue.js';
 import type { ChannelMessage, ChannelIdentity } from '../types/channel.js';
 import type { IChannelAdapter } from './channel-adapter.js';
 import { createLogger } from '../utils/logger.js';
@@ -234,9 +234,12 @@ export class ChannelApprovalBridge {
     const what = target.detail ?? target.tool;
     switch (decision) {
       case 'deny': return `🚫 Blocked: ${what} (${target.token})`;
-      case 'allow-session': return `✅ Allowed for the rest of this job: ${what} (${target.token}), and later uses of ${target.tool} in it`;
-      case 'allow-30m': return `✅ Allowed for 30 minutes: ${what} (${target.token}), and later uses of ${target.tool} in this job`;
-      case 'allow-rule': return `✅ Allowed, with its rule: ${what} (${target.token})`;
+      case 'allow-session': return `✅ Allowed: ${what} (${target.token}). Later uses of ${target.tool} in this job under risk ${this._queue.blanketCeiling()} won't ask again.`;
+      case 'allow-30m': return `✅ Allowed: ${what} (${target.token}). For 30 minutes, later uses of ${target.tool} in this job under risk ${this._queue.blanketCeiling()} won't ask again.`;
+      // #327 review: a request without a rule treats allow-rule as once (#308).
+      case 'allow-rule': return target.hasRule
+        ? `✅ Allowed, with its rule: ${what} (${target.token})`
+        : `✅ Allowed once: ${what} (${target.token})`;
       default: return `✅ Allowed once: ${what} (${target.token})`;
     }
   }
@@ -250,7 +253,7 @@ export class ChannelApprovalBridge {
   }
 
   private _waitingList(pending: PendingSummary[]): string {
-    const lines = pending.slice(0, 5).map((p) => `• *yes ${p.token.slice(5)}* for ${p.detail ?? p.tool}`);
+    const lines = pending.slice(0, 5).map((p) => `• *yes ${replyCode(p.token)}* for ${p.detail ?? p.tool}`);
     return `Waiting:\n${lines.join('\n')}`;
   }
 

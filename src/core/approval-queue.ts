@@ -104,6 +104,8 @@ export interface PendingSummary {
   token: string;
   tool: string;
   detail?: string;
+  /** The request offers a rule, so `allow-rule` adds it; otherwise allow-rule is once. */
+  hasRule?: boolean;
 }
 
 /**
@@ -116,10 +118,24 @@ const YES_WORDS = new Set(['yes', 'y', 'yep', 'yeah', 'yup', 'ok', 'okay', 'k', 
   'allow', 'allowed', 'accept', 'go', 'do it', 'go ahead', 'confirm', 'confirmed', '👍', '✅']);
 const NO_WORDS = new Set(['no', 'n', 'nope', 'nah', 'deny', 'denied', 'block', 'reject', 'cancel', "don't",
   'dont', 'decline', '👎', '❌', '🚫']);
-const SCOPE_WORDS: Record<string, ApprovalDecision> = {
-  once: 'allow', session: 'allow-session', always: 'allow-session', job: 'allow-session',
-  '30m': 'allow-30m', '30': 'allow-30m', rule: 'allow-rule',
-};
+// A Map, not an object literal: `SCOPE_WORDS["constructor"]` on a plain
+// object returns Object's constructor, which would read as a decision.
+const SCOPE_WORDS = new Map<string, ApprovalDecision>([
+  ['once', 'allow'], ['session', 'allow-session'], ['always', 'allow-session'], ['job', 'allow-session'],
+  ['30m', 'allow-30m'], ['30', 'allow-30m'], ['rule', 'allow-rule'],
+]);
+
+/**
+ * #327: how a request's code is written in a reply. A four-letter suffix that
+ * is also a reply word (`RULE` is a valid token and the allow-rule scope) is
+ * written with its prefix, `zora-rule`, so the printed reply selects it.
+ */
+export function replyCode(token: string): string {
+  const suffix = token.slice('ZORA-'.length);
+  const word = suffix.toLowerCase();
+  return SCOPE_WORDS.has(word) || FILLER_WORDS.has(word) || YES_WORDS.has(word) || NO_WORDS.has(word)
+    ? `zora-${word}` : suffix;
+}
 const FILLER_WORDS = new Set(['please', 'pls', 'thanks', 'thank', 'you', 'thx', 'for', 'the', 'this', 'min', 'mins', 'minutes', 'to']);
 
 export interface ShortReply {
@@ -140,7 +156,7 @@ export function parseShortReply(text: string): ShortReply | null {
   let decision: ApprovalDecision = yes ? 'allow' : 'deny';
   let token: string | undefined;
   for (const word of t.slice(lead.length).trim().split(' ').filter(Boolean)) {
-    const scope = SCOPE_WORDS[word];
+    const scope = SCOPE_WORDS.get(word);
     if (scope) {
       // "no session" is still just no: a scope only ever widens a yes.
       if (yes) decision = scope;
@@ -364,7 +380,7 @@ export class ApprovalQueue {
     this._pending.delete(token);
 
     // Blanket threshold: score must be below the configured flag threshold to qualify
-    const blanketMaxScore = this._config.flagThreshold ?? 80;
+    const blanketMaxScore = this.blanketCeiling();
     switch (decision) {
       case 'allow-rule': {
         if (entry.rule) {
@@ -465,11 +481,16 @@ export class ApprovalQueue {
     return latest?.token;
   }
 
+  /** #327: the score later uses must stay below for allow-30m / allow-session to cover them. */
+  blanketCeiling(): number {
+    return this._config.flagThreshold ?? 80;
+  }
+
   /** #327: the requests still waiting, oldest first. */
   listPending(): PendingSummary[] {
     return [...this._pending.values()]
       .sort((x, y) => x.createdAt - y.createdAt)
-      .map((e) => ({ token: e.id, tool: e.tool, ...(e.detail ? { detail: e.detail } : {}) }));
+      .map((e) => ({ token: e.id, tool: e.tool, ...(e.detail ? { detail: e.detail } : {}), ...(e.rule ? { hasRule: true } : {}) }));
   }
 
   /**
@@ -481,7 +502,10 @@ export class ApprovalQueue {
    */
   buildPrompt(entry: PendingApproval): { text: string; prompt: ApprovalPrompt } {
     const timeoutMin = Math.round(this._config.timeoutMs / 60_000);
-    const short = entry.id.slice('ZORA-'.length);
+    const short = replyCode(entry.id);
+    // #327 review: allow-30m / allow-session cover later uses only *below*
+    // the blanket ceiling (#198, SEC-27); say so rather than promise more.
+    const ceiling = this.blanketCeiling();
     // The `What:` and `Token: \`…\`` labels are relied on by the security
     // tests that prove a page label cannot add lines or fake a token (#298).
     const body =
@@ -492,13 +516,13 @@ export class ApprovalQueue {
       (entry.rule ? `\nRule on offer: ${entry.rule.description}` : '');
     const expires = `Expires at ${formatClock(entry.expiresAt)} (${timeoutMin} minutes).`;
     const replyHint =
-      `Reply *yes* to allow once, *no* to block, or *yes session* to allow this tool for the rest of the job` +
+      `Reply *yes* to allow once, *no* to block, or *yes session* to also allow this tool's lower-risk uses (under ${ceiling}) for the rest of the job` +
       (entry.rule ? `, or *yes rule* to allow this and later matching actions` : '') +
       `. If several are waiting, add the code: *yes ${short}*. ${expires}`;
     const choices: ApprovalPrompt['choices'] = [
       { decision: 'allow', label: 'Allow once', style: 'primary' },
       ...(entry.rule ? [{ decision: 'allow-rule' as const, label: 'Allow + rule' }] : []),
-      { decision: 'allow-session', label: 'Allow for this job' },
+      { decision: 'allow-session', label: `Allow + job (risk < ${ceiling})` },
       { decision: 'deny', label: 'Deny', style: 'danger' as const },
     ];
     return {
