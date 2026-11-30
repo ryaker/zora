@@ -62,7 +62,10 @@ describe('buildShellSandboxSpec', () => {
     const spec = buildShellSandboxSpec(policy(), [zoraDir]);
     expect(spec.denyRead).not.toContain('/');
     expect(spec.denyRead).not.toContain(os.homedir());
-    expect(spec.denyRead).toContain(path.join(os.homedir(), '.ssh'));
+    // ~/.ssh itself stays readable for ssh's config and known_hosts (git push);
+    // private keys are denied file by file.
+    expect(spec.denyRead).not.toContain(path.join(os.homedir(), '.ssh'));
+    expect(spec.denyRead).toContain(path.join(os.homedir(), '.gnupg'));
   });
   it('cuts the network only when the policy says none', () => {
     expect(buildShellSandboxSpec(policy(), []).network).toBe(true);
@@ -107,8 +110,8 @@ describe('wrapShellCommand', () => {
     expect(wrapShellCommand('ls', spec(), 'auto', 'linux', () => null).sandboxed).toBe(false);
   });
   it('never passes secrets in the environment', () => {
-    const env = scrubbedEnv({ PATH: '/bin', HOME: '/h', SLACK_BOT_TOKEN: 'xoxb', ANTHROPIC_API_KEY: 'k', LC_ALL: 'C' });
-    expect(env).toEqual({ PATH: '/bin', HOME: '/h', LC_ALL: 'C' });
+    const env = scrubbedEnv({ PATH: '/bin', HOME: '/h', SLACK_BOT_TOKEN: 'xoxb', ANTHROPIC_API_KEY: 'k', LC_ALL: 'C', SSH_AUTH_SOCK: '/s' });
+    expect(env).toEqual({ PATH: '/bin', HOME: '/h', LC_ALL: 'C', SSH_AUTH_SOCK: '/s' });
   });
 });
 
@@ -161,5 +164,15 @@ describe.skipIf(!bwrapWorks)('bwrap enforcement (Linux, bubblewrap present)', ()
   it('cannot write outside allowed paths', () => {
     expect(run(`echo x > ${root}/outside.txt`).status).not.toBe(0);
     expect(fs.existsSync(path.join(root, 'outside.txt'))).toBe(false);
+  });
+});
+
+describe('ssh private keys', () => {
+  it('denies id_* private keys but not public keys or known_hosts', () => {
+    const sshDir = path.join(os.homedir(), '.ssh');
+    const spec = buildShellSandboxSpec(policy(), []);
+    for (const p of spec.denyRead.filter((x) => x.startsWith(sshDir))) {
+      expect(path.basename(p)).not.toMatch(/\.pub$|^known_hosts$|^config$/);
+    }
   });
 });

@@ -57,10 +57,12 @@ export interface ShellSandboxSpec {
 export const PASSED_ENV = [
   'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM', 'TMPDIR', 'TZ',
   'PWD', 'EDITOR', 'PAGER', 'COLORTERM', 'NO_COLOR', 'FORCE_COLOR',
+  // The ssh-agent socket lets `git push` sign with a key without exposing it.
+  'SSH_AUTH_SOCK',
 ] as const;
 
 /** Credential locations, matching SensitiveFileGuard's directory list. */
-const CREDENTIAL_DIRS = ['.ssh', '.gnupg', '.aws', '.azure', '.config/gcloud', '.password-store', 'Library/Keychains', '.docker', '.kube', '.netrc'];
+const CREDENTIAL_DIRS = ['.gnupg', '.aws', '.azure', '.config/gcloud', '.password-store', 'Library/Keychains', '.docker', '.kube', '.netrc'];
 
 /** Zora's own files a command must never write, relative to a Zora dir. */
 const CONTROL_ENTRIES = ['audit', 'state', 'policy.toml', 'config.toml', 'config', 'memory', 'agent-reputation', 'secrets.enc', 'workspace/SOUL.md'];
@@ -119,8 +121,13 @@ export function buildShellSandboxSpec(policy: ZoraPolicy | undefined, zoraDirs: 
     .map(expandHome)
     .map((p) => path.resolve(p))
     .filter((p) => p !== '/' && p !== home);
+  // ~/.ssh is in every preset's denied_paths, but ssh (and so `git push` over
+  // ssh) must read config and known_hosts there. The secret part is the
+  // private keys, so the shell is denied those files, not the directory.
+  const sshDir = path.join(home, '.ssh');
   const denyRead = uniq([
-    ...deniedPaths,
+    ...deniedPaths.filter((p) => p !== sshDir),
+    ...sshPrivateKeys(sshDir),
     ...CREDENTIAL_DIRS.map((d) => path.join(home, d)),
     ...dirs.map((d) => path.join(d, 'secrets.enc')),
   ].map(real));
@@ -129,6 +136,19 @@ export function buildShellSandboxSpec(policy: ZoraPolicy | undefined, zoraDirs: 
   const network = !(net?.denied_domains?.includes('*') && (net.allowed_domains?.length ?? 0) === 0);
 
   return { allowWrite, denyWrite, denyRead, network };
+}
+
+/** Private key files in ~/.ssh: id_* without .pub, and *.pem / *.key. */
+function sshPrivateKeys(sshDir: string): string[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(sshDir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((n) => (n.startsWith('id_') && !n.endsWith('.pub')) || n.endsWith('.pem') || n.endsWith('.key'))
+    .map((n) => path.join(sshDir, n));
 }
 
 /** Escape a path for a Seatbelt string literal. */
