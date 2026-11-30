@@ -2693,12 +2693,13 @@ export class Orchestrator {
           if (!capResult.allowed) return { behavior: 'deny' as const, message: capResult.reason ?? 'Command denied by capability token' };
         }
       }
-      // Inject __jobId for non-audit purposes (e.g. capability token checks above).
-      // NOTE: PolicyEngine.createCanUseTool() does NOT use this field for
-      // ApprovalQueue audit records — the engine uses its own this._sessionId to
-      // prevent user-controlled fields from spoofing audit identity.
-      const enrichedInput = { ...input, __jobId: jobId };
-      return policyCanUseTool(tool, enrichedInput, options);
+      // #279 follow-up: this used to add `__jobId` to the input. Nothing reads it (the
+      // token checks above use the closure's jobId, and PolicyEngine uses its
+      // own _sessionId for audit), but PolicyEngine returns the input as
+      // `updatedInput`, which becomes the arguments the tool runs with. Strict
+      // connectors reject unknown arguments, so every Gmail and Calendar call
+      // from Ollama failed with "__jobId unexpected keyword argument".
+      return policyCanUseTool(tool, input, options);
     };
   }
 
