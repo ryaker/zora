@@ -40,8 +40,8 @@ interface TaskSubmittable {
     onEvent: (event: any) => void;
   }): Promise<string>;
   /** #325: kill switch. Optional so test doubles need not implement it. */
-  halt?(by: string, reason?: string): Promise<{ cancelled: string[] }>;
-  resume?(by: string): Promise<unknown>;
+  halt?(by: string, reason?: string): Promise<{ state?: { persisted?: boolean }; cancelled: string[] }>;
+  resume?(by: string): Promise<{ persisted?: boolean } | unknown>;
 }
 
 export class ChannelManager {
@@ -201,11 +201,15 @@ export class ChannelManager {
           const by = `${adapter.name}:${sender}`;
           let reply: string;
           if (haltCommand === 'halt') {
-            const { cancelled } = await this._orchestrator.halt(by);
+            const { state, cancelled } = await this._orchestrator.halt(by);
             reply = `🛑 Halted. ${cancelled.length} running task(s) cancelled. No tools will run and no tasks will start until you send "resume".`;
+            // #325: say so when the halt could not be saved, so the owner
+            // knows a restart would bring Zora back up running.
+            if (state?.persisted === false) reply += '\n⚠️ Could not save the halt to disk: it holds until Zora restarts, not after.';
           } else {
-            await this._orchestrator.resume(by);
+            const state = await this._orchestrator.resume(by) as { persisted?: boolean } | undefined;
             reply = '▶️ Resumed. Zora is running again.';
+            if (state?.persisted === false) reply += '\n⚠️ Could not save this to disk: after a restart Zora will come back halted.';
           }
           await this._audit?.append({
             adapter: adapter.name,

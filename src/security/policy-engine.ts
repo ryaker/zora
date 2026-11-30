@@ -908,6 +908,11 @@ export class PolicyEngine {
         };
       }
 
+      // #325: re-check the switch before allowing. The rules above can await
+      // (approval prompts, dry-run), and a halt sent meanwhile must still win.
+      const haltedLate = this._haltCheck?.();
+      if (haltedLate) return { behavior: 'deny' as const, message: haltedLate };
+
       // Default: allow the tool call
       return { behavior: 'allow' as const, updatedInput: input };
     };

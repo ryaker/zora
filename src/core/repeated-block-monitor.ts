@@ -37,6 +37,8 @@ interface KeyState {
   hits: number[];
   lastReason: string;
   notifiedAt?: number;
+  /** A notice is being sent; don't start a second one meanwhile. */
+  sending?: boolean;
 }
 
 const MAX_KEYS = 500;
@@ -102,8 +104,12 @@ export class RepeatedBlockMonitor {
       state.lastReason = reason;
 
       if (state.hits.length < this._threshold) return null;
+      if (state.sending) return null;
       if (state.notifiedAt !== undefined && now - state.notifiedAt < this._cooldown) return null;
-      state.notifiedAt = now;
+      // #325: the cooldown starts only once the owner actually received the
+      // notice, so a moment with no reachable channel doesn't silence the key
+      // for six hours. `sending` stops a burst from firing duplicates meanwhile.
+      state.sending = true;
 
       const minutes = Math.max(1, Math.round((now - state.hits[0]!) / 60000));
       const what = target ? `${name} on ${target}` : name;
@@ -113,7 +119,12 @@ export class RepeatedBlockMonitor {
         'This may be her pushing on a real task or something going wrong. ' +
         'Nothing is needed if it looks fine; send "halt" to stop her.';
       log.warn({ tool: name, target, count: state.hits.length }, 'Repeated refusals — notifying owner');
-      this._opts.notify(text).catch((err) => log.warn({ err }, 'Repeated-block notice failed'));
+      this._opts.notify(text)
+        .then((delivered) => {
+          if (delivered > 0) state.notifiedAt = this._now();
+        })
+        .catch((err) => log.warn({ err }, 'Repeated-block notice failed'))
+        .finally(() => { state.sending = false; });
       return text;
     } catch (err) {
       log.warn({ err }, 'RepeatedBlockMonitor.record failed');

@@ -101,9 +101,15 @@ describe('wrapShellCommand', () => {
     const mac = wrapShellCommand('ls', spec(), 'auto', 'darwin', (b) => (b === 'sandbox-exec' ? '/usr/bin/sandbox-exec' : null));
     expect(mac.file).toBe('/usr/bin/sandbox-exec');
     expect(mac.args.slice(-3)).toEqual(['bash', '-c', 'ls']);
-    const lin = wrapShellCommand('ls', spec(), 'auto', 'linux', (b) => (b === 'bwrap' ? '/usr/bin/bwrap' : null));
+    const lin = wrapShellCommand('ls', spec(), 'auto', 'linux', (b) => (b === 'bwrap' ? '/usr/bin/bwrap' : null), () => true);
     expect(lin.file).toBe('/usr/bin/bwrap');
     expect(lin.sandboxed).toBe(true);
+    expect(lin.args).toContain('--unshare-pid');
+  });
+  it('bwrap that is installed but cannot start: "auto" falls back, "required" says why', () => {
+    const find = (b: string) => (b === 'bwrap' ? '/usr/bin/bwrap' : null);
+    expect(wrapShellCommand('ls', spec(), 'auto', 'linux', find, () => false).sandboxed).toBe(false);
+    expect(() => wrapShellCommand('ls', spec(), 'required', 'linux', find, () => false)).toThrow(/cannot start/);
   });
   it('"required" refuses when no sandbox exists; "auto" falls back', () => {
     expect(() => wrapShellCommand('ls', spec(), 'required', 'linux', () => null)).toThrow(/required/);
@@ -143,7 +149,7 @@ describe('sandboxModeOf / SDK settings', () => {
 
 // Real enforcement, where bubblewrap is installed and allowed to run.
 const bwrapWorks = process.platform === 'linux'
-  && spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', 'true']).status === 0;
+  && spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', 'true']).status === 0;
 
 describe.skipIf(!bwrapWorks)('bwrap enforcement (Linux, bubblewrap present)', () => {
   function run(script: string): { status: number | null; out: string } {
@@ -164,6 +170,9 @@ describe.skipIf(!bwrapWorks)('bwrap enforcement (Linux, bubblewrap present)', ()
   it('cannot write outside allowed paths', () => {
     expect(run(`echo x > ${root}/outside.txt`).status).not.toBe(0);
     expect(fs.existsSync(path.join(root, 'outside.txt'))).toBe(false);
+  });
+  it("cannot see the daemon's process (no /proc/<pid>/environ)", () => {
+    expect(run(`test -e /proc/${process.pid}/environ`).status).not.toBe(0);
   });
 });
 

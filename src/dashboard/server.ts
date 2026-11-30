@@ -48,8 +48,8 @@ export interface DashboardOptions {
   submitTask?: SubmitTaskFn;
   /** #325: kill switch. Routes answer 503 when unset. */
   haltSwitch?: {
-    halt(by: string, reason?: string): Promise<{ cancelled: string[] }>;
-    resume(by: string): Promise<unknown>;
+    halt(by: string, reason?: string): Promise<{ state?: { persisted?: boolean }; cancelled: string[] }>;
+    resume(by: string): Promise<{ persisted?: boolean }>;
     status(): { halted: boolean; by?: string; reason?: string; at?: string };
   };
   port?: number;
@@ -438,8 +438,9 @@ export class DashboardServer {
       if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
       const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : undefined;
       try {
-        const { cancelled } = await sw.halt('dashboard', reason);
-        res.json({ ok: true, halted: true, cancelled });
+        const { state, cancelled } = await sw.halt('dashboard', reason);
+        // #325: persisted=false means it holds only until a restart.
+        res.json({ ok: true, halted: true, cancelled, persisted: state?.persisted !== false });
       } catch (err) {
         res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
@@ -449,8 +450,8 @@ export class DashboardServer {
       const sw = this._options.haltSwitch;
       if (!sw) return res.status(503).json({ ok: false, error: 'Kill switch not available' });
       try {
-        await sw.resume('dashboard');
-        res.json({ ok: true, halted: false });
+        const state = await sw.resume('dashboard');
+        res.json({ ok: true, halted: false, persisted: state?.persisted !== false });
       } catch (err) {
         res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }

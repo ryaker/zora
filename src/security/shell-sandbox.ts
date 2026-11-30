@@ -32,6 +32,7 @@
  * refuses to run a command it cannot sandbox; "off" disables it.
  */
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -103,7 +104,11 @@ export function sandboxModeOf(policy: ZoraPolicy | undefined): SandboxMode {
  */
 export function buildShellSandboxSpec(policy: ZoraPolicy | undefined, zoraDirs: string[] = []): ShellSandboxSpec {
   const home = os.homedir();
-  const dirs = uniq([...zoraDirs, path.join(home, '.zora')].map((d) => path.resolve(expandHome(d))));
+  // #325: ZORA_CONFIG_DIR moves the global config (config-loader.ts), so its
+  // control files are protected too, whichever entry point built the spec.
+  const envDir = process.env['ZORA_CONFIG_DIR'];
+  const dirs = uniq([...zoraDirs, path.join(home, '.zora'), ...(envDir ? [envDir] : [])]
+    .map((d) => path.resolve(expandHome(d))));
 
   const allowed = (policy?.filesystem?.allowed_paths ?? []).map(expandHome);
   const tmp = uniq([os.tmpdir(), '/tmp', '/var/tmp', ...(process.platform === 'darwin' ? ['/private/var/folders'] : [])]);
@@ -195,7 +200,10 @@ export function seatbeltProfile(spec: ShellSandboxSpec): string {
  */
 export function bwrapArgs(spec: ShellSandboxSpec): string[] {
   const exists = (p: string) => fs.existsSync(p);
-  const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent'];
+  // --unshare-pid: the fresh /proc then shows only the sandbox's own
+  // processes, so a command cannot read the daemon's /proc/<pid>/environ
+  // (API keys) or open its files through /proc/<pid>/root.
+  const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent'];
   for (const p of spec.allowWrite.filter(exists)) args.push('--bind', p, p);
   for (const p of spec.denyWrite.filter(exists)) args.push('--ro-bind', p, p);
   for (const p of spec.denyRead.filter(exists)) {
@@ -228,6 +236,30 @@ export interface SandboxedCommand {
 
 let warnedUnavailable = false;
 
+const bwrapProbe = new Map<string, boolean>();
+
+/**
+ * bwrap is installed on many hosts where it cannot start: Ubuntu 24.04's
+ * AppArmor rule and most containers forbid unprivileged user namespaces. Try
+ * it once per binary so "auto" falls back with a warning instead of every
+ * command failing, and "required" says why. Cached for the process lifetime.
+ */
+export function bwrapUsable(bin: string): boolean {
+  const cached = bwrapProbe.get(bin);
+  if (cached !== undefined) return cached;
+  let ok = false;
+  try {
+    const r = spawnSync(bin, ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', 'true'], {
+      stdio: 'ignore',
+      timeout: 5000,
+    });
+    ok = r.status === 0;
+  } catch { /* not runnable */ }
+  if (!ok) log.warn({ bin }, 'bubblewrap is installed but cannot create a sandbox here (user namespaces disabled?)');
+  bwrapProbe.set(bin, ok);
+  return ok;
+}
+
 /** The scrubbed environment every shell command gets, sandbox or not. */
 export function scrubbedEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -251,6 +283,7 @@ export function wrapShellCommand(
   mode: SandboxMode,
   platform: NodeJS.Platform = process.platform,
   find: (bin: string) => string | null = onPath,
+  usable: (bin: string) => boolean = bwrapUsable,
 ): SandboxedCommand {
   const env = scrubbedEnv();
   if (mode === 'off') return { file: 'bash', args: ['-c', command], env, sandboxed: false };
@@ -260,13 +293,15 @@ export function wrapShellCommand(
     if (sb) return { file: sb, args: ['-p', seatbeltProfile(spec), 'bash', '-c', command], env, sandboxed: true };
   } else if (platform === 'linux') {
     const bw = find('bwrap');
-    if (bw) return { file: bw, args: [...bwrapArgs(spec), 'bash', '-c', command], env, sandboxed: true };
+    if (bw && usable(bw)) return { file: bw, args: [...bwrapArgs(spec), 'bash', '-c', command], env, sandboxed: true };
   }
 
   if (mode === 'required') {
     throw new Error(
       'Shell sandbox is required by policy ([shell] sandbox = "required") but none is available on this machine ' +
-      `(${platform === 'linux' ? 'install bubblewrap' : 'sandbox-exec not found'}).`,
+      `(${platform === 'linux'
+        ? 'bubblewrap is not installed, or is installed but cannot start because unprivileged user namespaces are disabled'
+        : 'sandbox-exec not found'}).`,
     );
   }
   if (!warnedUnavailable) {
@@ -283,6 +318,8 @@ export function wrapShellCommand(
  * told not to fail when its sandbox dependencies are missing; in "required"
  * it fails the query instead.
  */
+let warnedSdkOff = false;
+
 export function toSdkSandboxSettings(spec: ShellSandboxSpec, mode: SandboxMode, policy?: ZoraPolicy): Record<string, unknown> | undefined {
   if (mode === 'off') return undefined;
   const allowedDomains = (policy?.network?.allowed_domains ?? [])
@@ -296,7 +333,16 @@ export function toSdkSandboxSettings(spec: ShellSandboxSpec, mode: SandboxMode, 
   // mode rather than silently breaking git and npm on the Claude path. The
   // Ollama path (Zora's primary) is unaffected: Seatbelt/bwrap there only
   // cut the network when the policy says none. "required" turns it on anyway.
-  if (spec.network && (wildcard || allowedDomains.length === 0) && mode === 'auto') return undefined;
+  if (spec.network && (wildcard || allowedDomains.length === 0) && mode === 'auto') {
+    if (!warnedSdkOff) {
+      warnedSdkOff = true;
+      log.warn(
+        'Claude SDK shell sandbox is off: the policy allows every domain, which the SDK sandbox cannot express. ' +
+        'Set [shell] sandbox = "required" or list allowed_domains to turn it on.',
+      );
+    }
+    return undefined;
+  }
   return {
     enabled: true,
     failIfUnavailable: mode === 'required',

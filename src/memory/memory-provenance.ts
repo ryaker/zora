@@ -61,6 +61,13 @@ export function originFromChannel(capability?: CapabilitySet): TaskOrigin {
 /** Used when a task's origin was not recorded: fail closed. */
 export const UNKNOWN_ORIGIN: TaskOrigin = { ownerInstructed: false, label: 'unknown' };
 
+/**
+ * Subagent and workflow children. Their tools are built once at boot and
+ * cannot see which task called them, so a child cannot inherit "the owner
+ * asked" from a parent that might have been a teammate's task. Not the owner.
+ */
+export const DELEGATED_ORIGIN: TaskOrigin = { ownerInstructed: false, label: 'delegated' };
+
 const VALID: readonly SourceType[] = ['user_instruction', 'agent_analysis', 'tool_output'];
 
 /**

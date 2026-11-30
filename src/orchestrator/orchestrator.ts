@@ -62,8 +62,8 @@ import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
 import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
-import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState } from '../security/halt-switch.js';
-import { applyMemoryProvenance, capSourceType, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
+import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState, type HaltResult } from '../security/halt-switch.js';
+import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
@@ -160,6 +160,13 @@ export interface SubmitTaskOptions {
     /** Raw channel message — kept for contextual logging only. INVARIANT-4: never passed to the privileged LLM prompt. */
     channelMessage?: ChannelMessage;
   };
+  /**
+   * #325: task origin for memory provenance, set only by internal submitters.
+   * Subagent and workflow tools are built once at boot and cannot see which
+   * task called them, so they pass DELEGATED_ORIGIN (not the owner) rather
+   * than letting a missing channelContext read as "the owner asked".
+   */
+  origin?: TaskOrigin;
 }
 
 export class Orchestrator {
@@ -388,6 +395,9 @@ export class Orchestrator {
       if (!this._failoverController.shouldRetryAfterCooldown()) {
         return;
       }
+      // #325: while halted, leave queued retries untouched (no budget charged)
+      // so they run after resume rather than burning their retries on refusals.
+      if (this._haltSwitch?.isHalted()) return;
       const readyEntries = this._retryQueue.getReadyEntries();
       for (const entry of readyEntries) {
         try {
@@ -1436,8 +1446,9 @@ export class Orchestrator {
 
     // #325: where this task came from decides whether its memories may be
     // labelled as Richard's instruction. Set here, from the submitter, never
-    // from anything the model writes.
-    const origin = originFromChannel(options.channelContext?.capability);
+    // from anything the model writes. Internal submitters (subagents,
+    // workflows) pass `origin` explicitly; see SubmitTaskOptions.origin.
+    const origin = options.origin ?? originFromChannel(options.channelContext?.capability);
 
     // Build task context
     const taskContext: TaskContext = {
@@ -1583,7 +1594,7 @@ export class Orchestrator {
    * @param by who flipped it, for the audit log (e.g. "slack:U123", "dashboard").
    * @returns the job IDs that were running and have been cancelled.
    */
-  async halt(by: string, reason?: string): Promise<{ state: HaltState; cancelled: string[] }> {
+  async halt(by: string, reason?: string): Promise<{ state: HaltResult; cancelled: string[] }> {
     this._assertBooted();
     const running = this.activeJobIds;
     const state = this._haltSwitch.halt(by, reason);
@@ -1595,7 +1606,7 @@ export class Orchestrator {
   }
 
   /** #325: lift a halt. Only the owner's own channels reach this. */
-  async resume(by: string): Promise<HaltState> {
+  async resume(by: string): Promise<HaltResult> {
     this._assertBooted();
     const state = this._haltSwitch.resume(by);
     await this._auditHaltSwitch('resume', by, {});
@@ -1726,6 +1737,10 @@ export class Orchestrator {
     compressor?: ContextCompressor | null,
     patternDetectorIn?: ErrorPatternDetector,
   ): Promise<string> {
+    // #325: a halt that landed after submitTask's entry check (e.g. while it
+    // awaited memory context) must still stop the provider from starting.
+    // Covers resumed, failover and follow-up calls, which all come through here.
+    if (this._haltSwitch?.isHalted()) throw new HaltedError();
     // ERR-09: Check error budget before every provider call
     if (taskContext.errorBudget) {
       const budget = taskContext.errorBudget;
@@ -2244,6 +2259,8 @@ export class Orchestrator {
    *
    * Additive — does not touch submitTask.
    */
+  // #325: workflow steps are model-decomposed sub-tasks; each is submitted with
+  // DELEGATED_ORIGIN so none can save a memory labelled as the owner's word.
   async submitWorkflow(
     steps: WorkflowStep[],
     opts?: DispatchCallOptions,
@@ -2332,7 +2349,7 @@ export class Orchestrator {
           try {
             const available = await ollamaProvider.isAvailable();
             if (available) {
-              return await self.submitTask({ prompt: step.description, maxCostTier: 'free' as CostTier });
+              return await self.submitTask({ prompt: step.description, maxCostTier: 'free' as CostTier, origin: DELEGATED_ORIGIN });
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -2345,11 +2362,11 @@ export class Orchestrator {
           }
         }
         log.warn({ stepId: step.id }, 'Ollama unavailable — falling back to frontier for SLM step');
-        return self.submitTask({ prompt: step.description });
+        return self.submitTask({ prompt: step.description, origin: DELEGATED_ORIGIN });
       },
 
       // Tier 3: frontier — existing provider stack
-      async (step) => self.submitTask({ prompt: step.description }),
+      async (step) => self.submitTask({ prompt: step.description, origin: DELEGATED_ORIGIN }),
 
       // Approval — auto in full-autonomy mode
       async (_message) => true,
@@ -2741,7 +2758,8 @@ export class Orchestrator {
 
     // Subagent tools: list_subagents and delegate_to_subagent
     const subagentTools = createSubagentTools(
-      (opts) => this.submitTask({ prompt: opts.prompt }),
+      // #325: a delegated child is never counted as the owner's own request.
+      (opts) => this.submitTask({ prompt: opts.prompt, origin: DELEGATED_ORIGIN }),
     );
 
     // spawn_zora_agent — PM Zora uses this to launch project-scoped child instances.

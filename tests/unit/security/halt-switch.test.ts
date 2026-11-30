@@ -18,6 +18,23 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zora-halt-')); }
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe('HaltSwitch', () => {
+  it('reports when the state could not be saved', () => {
+    // A file where the state directory should be makes mkdir/rename fail.
+    const blocked = path.join(dir, 'state');
+    fs.writeFileSync(blocked, 'not a dir');
+    const sw = new HaltSwitch(blocked);
+    const r = sw.halt('cli');
+    expect(r.persisted).toBe(false);
+    expect(sw.isHalted()).toBe(true);
+    expect(new HaltSwitch(dir).halt('cli').persisted).toBe(true);
+  });
+
+  it('a halt file that exists but cannot be read counts as halted', () => {
+    // A directory at halt.json: readFileSync fails with EISDIR, not ENOENT.
+    fs.mkdirSync(path.join(dir, 'halt.json'));
+    expect(new HaltSwitch(dir).isHalted()).toBe(true);
+  });
+
   it('starts running, halts, and persists across a new instance (restart)', () => {
     const a = new HaltSwitch(dir);
     expect(a.isHalted()).toBe(false);

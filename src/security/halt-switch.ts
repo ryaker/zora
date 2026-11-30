@@ -36,6 +36,16 @@ export interface HaltState {
   at?: string;
 }
 
+/** What halt() and resume() return: the new state, and whether it reached disk. */
+export interface HaltResult extends HaltState {
+  /**
+   * False when the state file could not be written. The switch still holds
+   * in this process, but a restart would read the old state, and the CLI's
+   * change never reaches a running daemon. Callers must tell the person.
+   */
+  persisted: boolean;
+}
+
 /** Message returned to the model and to anyone whose task is refused. */
 export const HALTED_MESSAGE =
   'Zora is halted by her owner. No tools can run and no tasks start until the owner sends "resume".';
@@ -79,11 +89,11 @@ export class HaltSwitch {
     return () => this._listeners.delete(listener);
   }
 
-  halt(by: string, reason?: string): HaltState {
+  halt(by: string, reason?: string): HaltResult {
     return this._set({ halted: true, by, ...(reason ? { reason } : {}), at: new Date().toISOString() });
   }
 
-  resume(by: string): HaltState {
+  resume(by: string): HaltResult {
     return this._set({ halted: false, by, at: new Date().toISOString() });
   }
 
@@ -112,21 +122,24 @@ export class HaltSwitch {
     this._watching = false;
   }
 
-  private _set(next: HaltState): HaltState {
+  private _set(next: HaltState): HaltResult {
     const changed = next.halted !== this._state.halted;
     this._state = next;
+    let persisted = true;
     try {
       fs.mkdirSync(path.dirname(this._file), { recursive: true, mode: 0o700 });
       const tmp = `${this._file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
       fs.renameSync(tmp, this._file);
     } catch (err) {
-      // The in-memory switch still holds; only persistence across restart is lost.
+      // The in-memory switch still holds; only persistence across restart is
+      // lost. Reported to the caller so the person is told, not just the log.
+      persisted = false;
       log.error({ err, file: this._file }, 'Could not persist halt state');
     }
     log.warn({ halted: next.halted, by: next.by, reason: next.reason }, next.halted ? 'Zora HALTED' : 'Zora resumed');
     if (changed) this._emit();
-    return this.status();
+    return { ...this.status(), persisted };
   }
 
   private _emit(): void {
@@ -140,15 +153,19 @@ export class HaltSwitch {
   }
 
   /**
-   * Fail closed: a halt file that exists but cannot be parsed counts as
-   * halted. Someone wrote it to stop Zora; a typo must not undo that.
+   * Fail closed: a halt file that exists but cannot be read or parsed counts
+   * as halted. Someone wrote it to stop Zora; a typo or a permission change
+   * must not undo that. Only a missing file means "never halted" (deleting it
+   * by hand is the manual reset).
    */
   private _read(): HaltState {
     let raw: string;
     try {
       raw = fs.readFileSync(this._file, 'utf8');
-    } catch {
-      return { halted: false };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { halted: false };
+      log.error({ err, file: this._file }, 'Cannot read halt file — treating as HALTED');
+      return { halted: true, by: 'unreadable-halt-file' };
     }
     try {
       const parsed = JSON.parse(raw) as Partial<HaltState>;

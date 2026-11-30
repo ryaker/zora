@@ -194,7 +194,7 @@ program
     delete process.env['CLAUDE_CODE_ENTRYPOINT'];
     delete process.env['CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS'];
 
-    const { config, policy } = await setupContext();
+    const { config, policy, configDir } = await setupContext();
 
     const providers = createProviders(config, policy);
     if (providers.length === 0) {
@@ -202,7 +202,9 @@ program
       process.exit(1);
     }
 
-    const orchestrator = new Orchestrator({ config, policy, providers, skipChannels: true });
+    // #325: same baseDir as `halt`/`resume` and the daemon, so a halt set
+    // there is seen here (it lives in <baseDir>/state/halt.json).
+    const orchestrator = new Orchestrator({ config, policy, providers, skipChannels: true, baseDir: configDir });
     await orchestrator.boot();
 
     let exitCode = 0;
@@ -448,7 +450,13 @@ program
   .action(async (opts: { reason?: string }) => {
     const { HaltSwitch } = await import('../security/halt-switch.js');
     const sw = new HaltSwitch(haltStateDir());
-    sw.halt('cli', opts.reason);
+    // #325: the CLI reaches a running daemon only through this file, so a
+    // failed write means nothing was halted. Say so and exit non-zero.
+    if (!sw.halt('cli', opts.reason).persisted) {
+      console.error(`Could not write ${sw.filePath}; Zora was NOT halted. Use the dashboard or send "halt" from your channel.`);
+      process.exitCode = 1;
+      return;
+    }
     console.log(`Zora halted. State: ${sw.filePath}. Run \`zora-agent resume\` to lift it.`);
   });
 
@@ -458,7 +466,11 @@ program
   .action(async () => {
     const { HaltSwitch } = await import('../security/halt-switch.js');
     const sw = new HaltSwitch(haltStateDir());
-    sw.resume('cli');
+    if (!sw.resume('cli').persisted) {
+      console.error(`Could not write ${sw.filePath}; Zora is still halted.`);
+      process.exitCode = 1;
+      return;
+    }
     console.log('Zora resumed.');
   });
 
