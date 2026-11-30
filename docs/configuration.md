@@ -520,6 +520,7 @@ The policy file controls what the agent is allowed to do. It is enforced by the 
 | `denied_commands` | string[] | `[]` | Commands blocked in both `allowlist` and `denylist` modes. |
 | `split_chained_commands` | boolean | `true` | Split `&&`, `||`, `;`, `|` chains and validate each command individually. |
 | `max_execution_time` | string | `"30s"` | Maximum wall-clock time for any single command. |
+| `sandbox` | string | `"auto"` | OS sandbox for shell commands: Seatbelt (`sandbox-exec`) on macOS, bubblewrap (`bwrap`) on Linux, the SDK sandbox on the Claude path. Commands may write only inside `filesystem.allowed_paths`, temp dirs and tool caches; never Zora's audit log, halt state, policy, config, memory store or SOUL.md; never read `denied_paths` or credential dirs; and get no network when `[network]` allows none. The daemon's environment (API keys, bot tokens) is never passed to commands. `"auto"` sandboxes when available and logs a warning when not; `"required"` refuses commands it cannot sandbox; `"off"` disables it. On the Claude path, `"auto"` leaves the SDK sandbox off when the policy allows every domain, because the SDK has no "any domain" setting. |
 
 ### `[actions]`
 

@@ -506,6 +506,34 @@ export ZORA_TELEGRAM_TOKEN="123456:ABCdef..."
 
 ---
 
+## Kill Switch, Audit Fingerprint and Repeated-Refusal Notices
+
+**Halt.** The owner (a `trusted_admin` person, never a team mailbox) can send
+`halt` (also `stop everything`, `kill switch`) or `resume` on any channel.
+The command is matched by a fixed pattern and never reaches an LLM. The
+dashboard has `POST /api/halt` and `POST /api/resume` behind its usual auth,
+and `zora-agent halt` / `zora-agent resume` work on the machine. While halted,
+PolicyEngine denies every tool call (main path, heartbeat and extraction
+alike), running tasks are cancelled and new ones are refused. The state lives
+in `<zora dir>/state/halt.json`, survives a restart, and an unreadable file
+counts as halted.
+
+**Daily audit fingerprint.** The hash chain catches edits but not a full
+rewrite. Once a day Zora direct-messages the owner the security log's entry
+count and newest hash, and checks that the entry she reported last time is
+still there unchanged. If not, the message leads with a rewrite warning.
+
+**Repeated refusals.** Five refusals of the same tool and target (host, path
+or command word) within 30 minutes send the owner one notice with the latest
+reason; the same target then stays quiet for six hours. Nothing is blocked or
+judged automatically: persistence and misbehaviour look alike from inside.
+
+**Memory provenance.** A memory saved by a task that is not the owner's own
+request (a teammate agent, a `trusted_user`, or an unknown origin) cannot be
+labelled `user_instruction`, whatever the model asks for.
+
+---
+
 ## See Also
 
 - [Security Guide](../../SECURITY.md) — full OWASP coverage, PolicyEngine internals, trust levels
