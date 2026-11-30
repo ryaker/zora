@@ -23,7 +23,12 @@ You can also type a single word in the DM, which works the same on Signal and
 Telegram: `yes`, `no`, `yes session`, `yes 30m`. If more than one request is
 waiting, add the four-letter code from the question (`yes F9T7`); a bare `yes`
 then gets a list instead of approving anything. With nothing waiting, `yes` is
-an ordinary message. The old `approve ZORA-F9T7 allow` form still works.
+an ordinary message. If a request expired unanswered in the last 10 minutes, a
+bare `yes` also asks for the code, so a late answer to the old request can't
+approve a newer one you haven't read (`no` still works bare). One limit: if a
+request is waiting while Zora also asks you something else in the same DM, a
+bare `yes` goes to the request; use the code, or the buttons, when both are
+open. The old `approve ZORA-F9T7 allow` form still works.
 
 Why this is no weaker than typing the token: the token was printed in the same
 DM, so copying it proved only that you could read your own DM. What matters is

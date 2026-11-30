@@ -441,6 +441,30 @@ export class ApprovalQueue {
     };
   }
 
+  /**
+   * #327 review: when the most recent request that ended unanswered (timed
+   * out or undeliverable) ended, or undefined if none in the window. A bare
+   * "yes" typed for that one must not land on whatever is waiting now.
+   */
+  lastUnansweredEndSince(windowMs: number): number | undefined {
+    let latest: number | undefined;
+    const cutoff = Date.now() - windowMs;
+    for (const e of this._expired.values()) {
+      if (e.endedAt >= cutoff && (latest === undefined || e.endedAt > latest)) latest = e.endedAt;
+    }
+    return latest;
+  }
+
+  /** #327 review: the token of that most recent unanswered request. */
+  lastUnansweredToken(windowMs: number): string | undefined {
+    let latest: { token: string; at: number } | undefined;
+    const cutoff = Date.now() - windowMs;
+    for (const [token, e] of this._expired) {
+      if (e.endedAt >= cutoff && (!latest || e.endedAt >= latest.at)) latest = { token, at: e.endedAt };
+    }
+    return latest?.token;
+  }
+
   /** #327: the requests still waiting, oldest first. */
   listPending(): PendingSummary[] {
     return [...this._pending.values()]

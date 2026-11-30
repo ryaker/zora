@@ -86,6 +86,13 @@ export function parseApprovers(raw: unknown): ApproverIdentity[] {
   return out;
 }
 
+/**
+ * #327 review: how long after a request expires unanswered a bare "yes" is
+ * treated as possibly meant for it. Matches the 10 minutes a late reply
+ * plausibly trails a prompt by; a named code ("yes F9T7") is never affected.
+ */
+const RECENT_EXPIRY_MS = 10 * 60 * 1000;
+
 const DECISIONS: readonly ApprovalDecision[] = ['allow', 'deny', 'allow-30m', 'allow-session', 'allow-rule'];
 function isDecision(value: string): value is ApprovalDecision {
   return (DECISIONS as readonly string[]).includes(value);
@@ -177,8 +184,17 @@ export class ChannelApprovalBridge {
           `${this._notOpen(reply.token)}\n${this._waitingList(pending)}`);
         return { consumed: true, accepted: false };
       }
-    } else if (pending.length === 1) {
+    } else if (pending.length === 1 && (reply.decision === 'deny' || !this._recentlyExpired())) {
       target = pending[0];
+    } else if (pending.length === 1) {
+      // #327 review: a request just expired unanswered, so this "yes" may be
+      // for that one, typed late, rather than for the newer one Richard may
+      // not have seen yet. Ask for the code instead of guessing. A bare "no"
+      // still resolves: blocking the wrong request is safe, approving is not.
+      const e = this._queue.describeExpired(this._lastExpiredToken() ?? '');
+      const lead = e ? `An earlier request (${e.detail ?? e.tool}) expired at ${formatClock(e.endedAt)}, so I won't guess which one you mean.` : 'An earlier request just expired, so I won\'t guess which one you mean.';
+      await this._safeSend(adapter, msg.from, msg.channelId, `${lead} Ask me again for that one.\n${this._waitingList(pending)}`);
+      return { consumed: true, accepted: false };
     } else {
       await this._safeSend(adapter, msg.from, msg.channelId,
         `${pending.length} requests are waiting, so tell me which one.\n${this._waitingList(pending)}`);
@@ -223,6 +239,14 @@ export class ChannelApprovalBridge {
       case 'allow-rule': return `✅ Allowed, with its rule: ${what} (${target.token})`;
       default: return `✅ Allowed once: ${what} (${target.token})`;
     }
+  }
+
+  private _recentlyExpired(): boolean {
+    return this._queue.lastUnansweredEndSince(RECENT_EXPIRY_MS) !== undefined;
+  }
+
+  private _lastExpiredToken(): string | undefined {
+    return this._queue.lastUnansweredToken(RECENT_EXPIRY_MS);
   }
 
   private _waitingList(pending: PendingSummary[]): string {

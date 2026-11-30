@@ -310,3 +310,44 @@ describe('#327 SlackAdapter approval buttons', () => {
     expect(web.chat.update).not.toHaveBeenCalled();
   });
 });
+
+describe('#327 review: a late "yes" never lands on a newer request', () => {
+  it('after a request expires unanswered, a bare "yes" asks for the code instead of approving the next one', async () => {
+    const queue = new ApprovalQueue({ ...DEFAULT_APPROVAL_CONFIG, enabled: true, timeoutMs: 20 });
+    const a = textAdapter();
+    const bridge = new ChannelApprovalBridge(queue, [{ adapter: 'signal', id: RICH }], () => [a]);
+    bridge.attach();
+
+    // A is asked and expires unanswered.
+    const first = queue.request({ action: 'x', score: 85, jobId: 'j1', tool: 'mcp__zora-tools__browser_open', detail: 'open https://a.example/' });
+    expect(await first).toBe(false);
+
+    // B arrives with a longer timeout; Richard types "yes", meaning A.
+    (queue as unknown as { _config: { timeoutMs: number } })._config.timeoutMs = 5_000;
+    const second = queue.request({ action: 'x', score: 85, jobId: 'j1', tool: 'mcp__zora-tools__browser_open', detail: 'open https://b.example/' });
+    await vi.waitFor(() => expect(queue.getPendingCount()).toBe(1));
+    const bToken = queue.listPending()[0]!.token;
+
+    expect(await bridge.tryHandle(a, dm(RICH, 'yes'))).toEqual({ consumed: true, accepted: false });
+    expect(queue.getPendingCount()).toBe(1);
+    expect(a.sent.at(-1)).toContain('open https://a.example/');
+    expect(a.sent.at(-1)).toContain(`yes ${bToken.slice(5)}`);
+
+    // Naming B approves B.
+    await bridge.tryHandle(a, dm(RICH, `yes ${bToken.slice(5)}`));
+    expect(await second).toBe(true);
+  });
+
+  it('a bare "no" still blocks the one waiting request, since blocking the wrong one is safe', async () => {
+    const queue = new ApprovalQueue({ ...DEFAULT_APPROVAL_CONFIG, enabled: true, timeoutMs: 20 });
+    const a = textAdapter();
+    const bridge = new ChannelApprovalBridge(queue, [{ adapter: 'signal', id: RICH }], () => [a]);
+    bridge.attach();
+    expect(await queue.request({ action: 'x', score: 85, jobId: 'j1', tool: 'T' })).toBe(false);
+    (queue as unknown as { _config: { timeoutMs: number } })._config.timeoutMs = 5_000;
+    const second = queue.request({ action: 'x', score: 85, jobId: 'j1', tool: 'T' });
+    await vi.waitFor(() => expect(queue.getPendingCount()).toBe(1));
+    expect(await bridge.tryHandle(a, dm(RICH, 'no'))).toEqual({ consumed: true, accepted: true });
+    expect(await second).toBe(false);
+  });
+});
