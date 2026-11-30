@@ -54,6 +54,13 @@ export { toolFilterMatches };
 
 export class ToolHookRunner {
   private readonly _hooks: ToolHook[] = [];
+  /** #PRNUM: observers of blocked calls (repeated-block notice). Never affect the verdict. */
+  private readonly _blockListeners: Array<(ctx: ToolCallContext, reason: string, hook: string) => void> = [];
+
+  /** #PRNUM: be told about every call a before-hook blocks. Listener errors are swallowed. */
+  onBlocked(listener: (ctx: ToolCallContext, reason: string, hook: string) => void): void {
+    this._blockListeners.push(listener);
+  }
 
   register(hook: ToolHook): void {
     this._hooks.push(hook);
@@ -83,6 +90,9 @@ export class ToolHookRunner {
       const result = await hook.run({ ...ctx, arguments: args });
       if (!result.allow) {
         log.warn({ jobId: ctx.jobId, tool: ctx.tool, hook: hook.name, reason: result.reason }, 'tool call blocked');
+        for (const l of this._blockListeners) {
+          try { l(ctx, result.reason ?? 'blocked', hook.name); } catch { /* observational only */ }
+        }
         return { allow: false, args, reason: result.reason, blockedBy: hook.name };
       }
       if (result.modifiedArgs) {

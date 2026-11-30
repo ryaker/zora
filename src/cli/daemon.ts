@@ -41,6 +41,7 @@ import { TelegramAdapter } from '../channels/telegram/telegram-adapter.js';
 import { SlackAdapter } from '../channels/slack/slack-adapter.js';
 import { OwnerNotifier } from '../channels/owner-notifier.js';
 import { AuditAnchor } from '../security/audit-anchor.js';
+import { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
 import { AgentBusClient } from '../integrations/agentbus/agentbus-client.js';
 import { ApprovalQueue, approvalConfigFrom } from '../core/approval-queue.js';
 import { runSecurityAuditSilent } from './security-commands.js';
@@ -482,7 +483,8 @@ async function main() {
   }
 
   // #PRNUM: daily audit-log fingerprint to the owner, so a rewritten log can be
-  // spotted against a copy Zora cannot edit. Needs someone to send it to.
+  // spotted against a copy Zora cannot edit, and the repeated-block notice.
+  // Both need someone to send to.
   if (ownerNotifier && ownerNotifier.ownerCount > 0) {
     const notifier = ownerNotifier;
     auditAnchor = new AuditAnchor({
@@ -491,8 +493,10 @@ async function main() {
       notify: (text) => notifier.notify(text),
     });
     auditAnchor.start();
+    // #PRNUM: one notice when Zora is refused on the same thing repeatedly.
+    orchestrator.setRepeatedBlockMonitor(new RepeatedBlockMonitor({ notify: (text) => notifier.notify(text) }));
   } else {
-    log.warn('No owner reachable on a channel — daily audit fingerprint disabled');
+    log.warn('No owner reachable on a channel — daily audit fingerprint and repeated-block notices disabled');
   }
 
   log.info('Zora daemon is running');

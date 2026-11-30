@@ -566,6 +566,22 @@ describe('PERF-06 — custom tools built once at boot', () => {
     expect((await canUse('mcp__zora-tools__memory_search', { query: 'x' }, { signal })).behavior).toBe('allow');
   }, 30_000);
 
+  it('#PRNUM: hook-chain blocks reach the repeated-block monitor; halt refusals do not', async () => {
+    const recorded: string[] = [];
+    orchestrator.setRepeatedBlockMonitor({ record: (tool: string) => { recorded.push(tool); return null; } } as never);
+    const runner = (orchestrator as unknown as { _toolHookRunner: { runBefore(c: unknown): Promise<{ allow: boolean }> } })._toolHookRunner;
+    const r = await runner.runBefore({ jobId: 'j', tool: 'Read', arguments: { file_path: path.join(os.homedir(), '.ssh', 'id_rsa') } });
+    expect(r.allow).toBe(false);
+    expect(recorded).toEqual(['Read']);
+
+    await orchestrator.halt('test');
+    const o = orchestrator as unknown as { _buildTokenAwareCanUseTool(id: string): (t: string, i: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<unknown> };
+    const observed = (orchestrator as unknown as { _observeDenials<T>(c: T): T })._observeDenials(o._buildTokenAwareCanUseTool('j2'));
+    await observed('Read', { file_path: '/x' }, { signal: new AbortController().signal });
+    expect(recorded).toEqual(['Read']);
+    await orchestrator.resume('test');
+  }, 30_000);
+
   it('#202: an unscoped job past token expiry still gets non-path/command tools (expiry must not newly gate every tool)', async () => {
     const o = orchestrator as unknown as {
       _activeTokens: Map<string, { expiresAt: Date }>;

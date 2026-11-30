@@ -61,6 +61,7 @@ import { FlagManager } from '../steering/flag-manager.js';
 import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
+import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
 import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState } from '../security/halt-switch.js';
 import { applyMemoryProvenance, capSourceType, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
@@ -190,6 +191,8 @@ export class Orchestrator {
   private _auditLogger!: AuditLogger;
   /** #PRNUM: owner-operated kill switch; see src/security/halt-switch.ts. */
   private _haltSwitch!: HaltSwitch;
+  /** #PRNUM: notices the owner about repeated refusals; set by the daemon. */
+  private _blockMonitor?: RepeatedBlockMonitor;
 
   // Per-job capability tokens (keyed by jobId) for worker isolation enforcement
   private _activeTokens = new Map<string, WorkerCapabilityToken>();
@@ -953,6 +956,8 @@ export class Orchestrator {
         p.setSystemNoticeHandler((notice) => this._auditSettingsNotice(notice));
       }
     }
+    // #PRNUM: hook-chain blocks feed the repeated-block notice too.
+    this._toolHookRunner.onBlocked((ctx, reason) => this._recordBlock(ctx.tool, ctx.arguments, reason));
     this._toolHookRunner.register(new RateLimitHook([
       { tool: 'bash', maxCalls: 60, windowMs: 60_000 },
       { tool: 'http_request', maxCalls: 100, windowMs: 60_000 },
@@ -1478,6 +1483,10 @@ export class Orchestrator {
       });
     }
 
+    // #PRNUM: observe the final verdict (policy, token and channel gates
+    // together) for the repeated-block notice. Never changes the verdict.
+    taskContext.canUseTool = this._observeDenials(taskContext.canUseTool);
+
     // ORCH-12: Run onTaskStart hooks (can modify context before routing)
     const hookedContext = await this._hookRunner.runOnTaskStart(taskContext);
 
@@ -1591,6 +1600,31 @@ export class Orchestrator {
     const state = this._haltSwitch.resume(by);
     await this._auditHaltSwitch('resume', by, {});
     return state;
+  }
+
+  /**
+   * #PRNUM: route refusals to a RepeatedBlockMonitor (the daemon supplies one
+   * when an owner is reachable). Hook-chain blocks are observed in boot().
+   */
+  setRepeatedBlockMonitor(monitor: RepeatedBlockMonitor): void {
+    this._blockMonitor = monitor;
+  }
+
+  private _recordBlock(tool: string, input: Record<string, unknown>, reason: string): void {
+    // A halt refuses everything by design; that is not Zora pushing on a wall.
+    if (!this._blockMonitor || this._haltSwitch?.isHalted() || reason === HALTED_MESSAGE) return;
+    this._blockMonitor.record(tool, input, reason);
+  }
+
+  private _observeDenials<T extends TaskContext['canUseTool']>(canUseTool: T): T {
+    if (!canUseTool) return canUseTool;
+    const inner = canUseTool;
+    const wrapped = async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
+      const verdict = await inner(tool, input, options);
+      if (verdict.behavior === 'deny') this._recordBlock(tool, input, verdict.message ?? 'denied');
+      return verdict;
+    };
+    return wrapped as unknown as T;
   }
 
   /** #PRNUM: current kill-switch state. */
