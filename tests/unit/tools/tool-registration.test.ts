@@ -50,7 +50,12 @@ const TOOL_DIRS = ['tools', path.join('orchestrator', 'tools')];
  * Empty, and that is the point — an entry here is a claim that a tool exists
  * but the agent should not be offered it, which needs a reason next to it.
  */
-const NOT_REGISTERED: { fn: string; rationale: string }[] = [];
+const NOT_REGISTERED: { fn: string; rationale: string }[] = [
+  {
+    fn: 'createShowCardTool',
+    rationale: '#329: built per task in submitTask(), only when the channel can show a card, because its card belongs to that one task\'s reply. Registering it at boot would offer it where no card can be shown.',
+  },
+];
 
 function walk(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
@@ -285,4 +290,26 @@ describe('MEM-34 — a booted Orchestrator offers the graph tool', () => {
     // …and the rest of the surface is unaffected by the tier being absent.
     expect(names).toContain('memory_search');
   }, 40_000);
+});
+
+describe('#329 show_card is per task', () => {
+  it('is offered only to a task whose channel can show a card', async () => {
+    const baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zora-show-card-'));
+    const config = structuredClone(DEFAULT_CONFIG);
+    config.agent.log_level = 'error';
+    config.agent.workspace = path.join(baseDir, 'workspace');
+    const provider = new MockProvider({ name: 'primary', rank: 1 });
+    const orchestrator = new Orchestrator({ config, policy: testPolicy, providers: [provider], baseDir, skipChannels: true });
+    try {
+      await orchestrator.boot();
+      await orchestrator.submitTask({ prompt: 'plain task' });
+      await orchestrator.submitTask({ prompt: 'card task', onReplyCard: () => {} });
+      const names = provider.executeCalls.map(t => (t.customTools ?? []).map(c => c.name));
+      expect(names[0]).not.toContain('show_card');
+      expect(names[1]).toContain('show_card');
+    } finally {
+      await orchestrator.shutdown().catch(() => { /* teardown is not under test */ });
+      await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => { /* temp dir */ });
+    }
+  });
 });

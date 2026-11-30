@@ -40,6 +40,21 @@ email cannot produce; a typed reply is accepted only in a DM from an approver,
 only while a request is waiting, and only for that one request. Neither ever
 reaches the model.
 
+## Reply cards (#329)
+
+When an answer is structured (a schedule, a comparison, a status), Zora can lay
+it out as a card: a title, text, label/value fields, a list, one table,
+dividers and small notes. Her reply text comes first and is also what the
+notification shows. She does this with the `show_card` tool, which exists only
+on Slack tasks and is always reachable there (it sends nothing new; it formats
+the reply she is already sending). No Slack setting is needed.
+
+Cards are built from Zora's own small catalog (`src/channels/cards/`), never
+from Block Kit the model writes. Her text is escaped, so a card can't
+`@channel`, `@here` or mention anyone, and links are shown only for https URLs.
+Cards have no buttons yet. If Slack refuses a card, the same content is sent
+as plain text.
+
 ## Conversations
 
 Zora keeps the last few turns with each person on each channel (six turns, each cut to 800 characters, forgotten after 30 minutes idle or a daemon restart), so a follow-up such as a bare email address is read as the answer to what she asked. Only senders whose own words reach Zora (`trusted_admin`, `trusted_user`, or `share_original_text = true`) get this, never a team mailbox, and nothing from other people in a channel is included. The history is held in memory only.

@@ -25,6 +25,9 @@
  * URL under Socket Mode). Without it Slack refuses the press on the client,
  * and a typed "yes" / "no" still works.
  *
+ * #329: a reply can carry a card (`sendCard`), rendered to Block Kit from
+ * Zora's small card catalog; see src/channels/cards/.
+ *
  * Credentials (bot token xoxb-…, app token xapp-…) are never read here; the
  * caller passes them in. Under OneCLI they are placeholders and the gateway
  * injects the real tokens; if HTTPS_PROXY is set the SDK clients route through
@@ -38,6 +41,8 @@ import type { Agent } from 'node:http';
 import { ChannelIdentity, ChannelMessage } from '../../types/channel.js';
 import type { ApprovalAction, IChannelAdapter, SendOptions } from '../channel-adapter.js';
 import type { ApprovalPrompt } from '../../core/approval-queue.js';
+import type { ReplyCard } from '../cards/card-schema.js';
+import { renderCardForSlack } from '../cards/render-slack.js';
 import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('slack-adapter');
@@ -237,23 +242,47 @@ export class SlackAdapter implements IChannelAdapter {
     content: string,
     options?: SendOptions,
   ): Promise<void> {
-    let target = channelId;
-    let threadTs: string | undefined;
-    if (channelId === 'direct') {
-      const opened = await this._web.conversations.open({ users: to.phoneNumber });
-      const id = opened.channel?.id;
-      if (!id) throw new Error('[slack] conversations.open returned no channel');
-      target = id;
-    } else {
-      // Reply in the thread of the message we are answering.
-      threadTs = options?.quoteMessageId;
-      if (threadTs) remember(this._threads, `${target}:${threadTs}`, THREAD_LIMIT);
-    }
-
+    const { target, threadTs } = await this._resolveTarget(to, channelId, options);
     for (const text of chunk(content)) {
       await this._web.chat.postMessage({ channel: target, text, thread_ts: threadTs });
     }
     log.info({ channel: target, chars: content.length }, '[slack] Response sent');
+  }
+
+  /**
+   * #329: a reply with a card, as one message: the reply text leads, the card
+   * follows. The blocks come only from renderCardForSlack, which escapes the
+   * model's text and builds every link itself.
+   */
+  async sendCard(
+    to: ChannelIdentity,
+    channelId: string,
+    text: string,
+    card: ReplyCard,
+    options?: SendOptions,
+  ): Promise<void> {
+    const { target, threadTs } = await this._resolveTarget(to, channelId, options);
+    const message = renderCardForSlack(text, card);
+    await this._web.chat.postMessage({ channel: target, text: message.text, blocks: message.blocks, thread_ts: threadTs });
+    log.info({ channel: target, blocks: message.blocks.length }, '[slack] Card reply sent');
+  }
+
+  /** Where a reply goes: the DM channel, or the thread of the message answered. */
+  private async _resolveTarget(
+    to: ChannelIdentity,
+    channelId: string,
+    options?: SendOptions,
+  ): Promise<{ target: string; threadTs?: string }> {
+    if (channelId === 'direct') {
+      const opened = await this._web.conversations.open({ users: to.phoneNumber });
+      const id = opened.channel?.id;
+      if (!id) throw new Error('[slack] conversations.open returned no channel');
+      return { target: id };
+    }
+    // Reply in the thread of the message we are answering.
+    const threadTs = options?.quoteMessageId;
+    if (threadTs) remember(this._threads, `${channelId}:${threadTs}`, THREAD_LIMIT);
+    return { target: channelId, threadTs };
   }
 
   private async _onEvent(
