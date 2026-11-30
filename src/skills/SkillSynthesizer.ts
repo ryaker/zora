@@ -214,7 +214,14 @@ export class SkillSynthesizer {
 
     const prompt = buildSynthesisPrompt(session);
 
-    // Minimal TaskContext — no history, no custom tools
+    // Minimal TaskContext — no history, no tools at all.
+    // disableTools: writing a SKILL.md is a single-shot text job, like memory
+    // extraction. Without it Ollama offered the model its built-in tools; it
+    // reached for Bash/Glob/Write to "save the file", every call was denied
+    // (this context has no canUseTool, and enforced-tool-call fails closed),
+    // and the reply was a narration with no frontmatter, so every run ended in
+    // "invalid slug". Writing the file is this class's job (writeSkill), after
+    // the user confirms.
     const taskContext: TaskContext = {
       jobId: `skill_synth_${Date.now()}`,
       task: prompt,
@@ -224,6 +231,7 @@ export class SkillSynthesizer {
       systemPrompt: 'You are a technical writer generating reusable skill documentation.',
       memoryContext: [],
       history: [],
+      disableTools: true,
     };
 
     let accumulated = '';
@@ -241,7 +249,7 @@ export class SkillSynthesizer {
       }
     }
 
-    return accumulated.trim();
+    return extractSkillMarkdown(accumulated);
   }
 
   /**
@@ -438,6 +446,9 @@ turns: ${session.turns}
 ## Pitfalls
 <bullet list>
 
+Reply with the file content only: start with the --- line, no preamble, no code fence.
+Do not call tools or try to save the file; it is saved for you.
+
 Rules:
 - name must match ^[a-z0-9][a-z0-9._-]*$ max 64 chars
 - description under 120 chars
@@ -462,6 +473,23 @@ function validateSlug(name: string): void {
 /**
  * Minimal YAML frontmatter parser — only reads `name` and `description`.
  */
+/**
+ * Pull the SKILL.md out of a model reply. Smaller (Ollama) models often wrap it
+ * in a ```markdown fence or open with "Here is the skill:", and the frontmatter
+ * check needs `---` on the first line. Returns the text from the opening `---`
+ * on, unfenced, or the trimmed reply unchanged when there is no frontmatter
+ * (which then fails the slug check, as before).
+ */
+export function extractSkillMarkdown(reply: string): string {
+  let text = reply.replace(/\r\n/g, '\n').trim();
+  const start = text.search(/^---[ \t]*$/m);
+  if (start < 0) return text;
+  text = text.slice(start);
+  // Drop a closing fence that wrapped the whole file.
+  text = text.replace(/\n```[ \t]*$/, '');
+  return text.trim();
+}
+
 function parseFrontmatter(content: string): { name: string; description: string } {
   const result = { name: '', description: '' };
   const match = content.match(/^---\n([\s\S]*?)\n---/);
@@ -471,7 +499,8 @@ function parseFrontmatter(content: string): { name: string; description: string 
     const colon = line.indexOf(':');
     if (colon <= 0) continue;
     const key = line.slice(0, colon).trim();
-    const value = line.slice(colon + 1).trim();
+    // Models sometimes quote YAML scalars: name: "my-skill".
+    const value = line.slice(colon + 1).trim().replace(/^(["'])(.*)\1$/, '$2');
     if (key === 'name') result.name = value;
     if (key === 'description') result.description = value;
   }
