@@ -432,7 +432,7 @@ program
   .description('Stop the agent daemon')
   .action(async () => stopDaemon());
 
-// #PRNUM: the kill switch from the machine itself. Writes the same state file
+// #325: the kill switch from the machine itself. Writes the same state file
 // the daemon watches, so it reaches a running daemon within about a second and
 // also stops `ask`. Same resolution as the daemon: project .zora/ if present.
 function haltStateDir(): string {

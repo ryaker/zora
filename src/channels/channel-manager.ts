@@ -39,7 +39,7 @@ interface TaskSubmittable {
     };
     onEvent: (event: any) => void;
   }): Promise<string>;
-  /** #PRNUM: kill switch. Optional so test doubles need not implement it. */
+  /** #325: kill switch. Optional so test doubles need not implement it. */
   halt?(by: string, reason?: string): Promise<{ cancelled: string[] }>;
   resume?(by: string): Promise<unknown>;
 }
@@ -188,7 +188,7 @@ export class ChannelManager {
         }
       }
 
-      // 1c. #PRNUM: the kill switch. "halt" / "resume" from the owner act at
+      // 1c. #325: the kill switch. "halt" / "resume" from the owner act at
       // once and go no further: like approval replies, the command is matched
       // by a fixed pattern and never reaches an LLM, so it works even when the
       // quarantine model is down or the agent is misbehaving. Only a

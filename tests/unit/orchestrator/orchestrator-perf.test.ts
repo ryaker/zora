@@ -532,7 +532,7 @@ describe('PERF-06 — custom tools built once at boot', () => {
     expect(r.updatedInput ?? args).toEqual(args);
   }, 30_000);
 
-  it('#PRNUM: a memory_save from a task that is not the owner\'s cannot label itself as his instruction', async () => {
+  it('#325: a memory_save from a task that is not the owner\'s cannot label itself as his instruction', async () => {
     const o = orchestrator as unknown as {
       _buildTokenAwareCanUseTool(id: string, origin?: { ownerInstructed: boolean; label: string }): (t: string, i: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string; updatedInput?: Record<string, unknown> }>;
     };
@@ -548,7 +548,7 @@ describe('PERF-06 — custom tools built once at boot', () => {
     expect(fromOwner.updatedInput ?? args).toEqual(args);
   }, 30_000);
 
-  it('#PRNUM: halt denies tools on a running job, refuses new tasks, persists, and resume lifts it', async () => {
+  it('#325: halt denies tools on a running job, refuses new tasks, persists, and resume lifts it', async () => {
     const o = orchestrator as unknown as {
       _buildTokenAwareCanUseTool(id: string): (t: string, i: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string; message?: string }>;
     };
@@ -566,7 +566,7 @@ describe('PERF-06 — custom tools built once at boot', () => {
     expect((await canUse('mcp__zora-tools__memory_search', { query: 'x' }, { signal })).behavior).toBe('allow');
   }, 30_000);
 
-  it('#PRNUM: hook-chain blocks reach the repeated-block monitor; halt refusals do not', async () => {
+  it('#325: hook-chain blocks reach the repeated-block monitor; halt refusals do not', async () => {
     const recorded: string[] = [];
     orchestrator.setRepeatedBlockMonitor({ record: (tool: string) => { recorded.push(tool); return null; } } as never);
     const runner = (orchestrator as unknown as { _toolHookRunner: { runBefore(c: unknown): Promise<{ allow: boolean }> } })._toolHookRunner;

@@ -115,7 +115,7 @@ export class PolicyEngine {
   // ─── Intent Capsule (ASI01) ─────────────────────────────────────
   private _intentCapsuleManager?: IntentCapsuleManager;
   private _auditLogger?: AuditLogger;
-  /** #PRNUM: see setHaltCheck(). */
+  /** #325: see setHaltCheck(). */
   private _haltCheck?: () => string | null;
 
   // ─── ApprovalQueue fallback (SEC-FIX-2) ─────────────────────────
@@ -169,7 +169,7 @@ export class PolicyEngine {
   }
 
   /**
-   * #PRNUM: the kill switch. When the check returns a message, every
+   * #325: the kill switch. When the check returns a message, every
    * canUseTool built by this engine denies with it, before any other rule.
    * Living here rather than only in the orchestrator's per-job wrapper is what
    * covers the heartbeat, extraction and compression loops, which build their
@@ -675,7 +675,7 @@ export class PolicyEngine {
       // path and command validation entirely.
       const tool = normalizeToolName(toolName);
 
-      // #PRNUM: a halted Zora runs nothing, whatever grants or rules say.
+      // #325: a halted Zora runs nothing, whatever grants or rules say.
       const halted = this._haltCheck?.();
       if (halted) return { behavior: 'deny' as const, message: halted };
 

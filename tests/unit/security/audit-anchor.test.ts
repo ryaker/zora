@@ -1,5 +1,5 @@
 /**
- * #PRNUM: the daily audit fingerprint. A hash chain alone cannot catch a full
+ * #325: the daily audit fingerprint. A hash chain alone cannot catch a full
  * rewrite; comparing against the last fingerprint sent to the owner can.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';

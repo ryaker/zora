@@ -1,5 +1,5 @@
 /**
- * Shell sandbox (#PRNUM) — OS-level isolation for the commands Zora runs.
+ * Shell sandbox (#325) — OS-level isolation for the commands Zora runs.
  *
  * PolicyEngine judges a command line before it runs: is `node` on the
  * allowlist, does the path argument fall inside `allowed_paths`. It cannot see

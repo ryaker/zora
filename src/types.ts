@@ -321,7 +321,7 @@ export interface TaskContext {
   /** #233: per-job action grants (trusted, set by the submitter). Persisted so a resumed job keeps them. */
   grants?: ActionGrant[];
   /**
-   * #PRNUM: where the task came from, set by the orchestrator (never by the
+   * #325: where the task came from, set by the orchestrator (never by the
    * model). Decides whether memories saved by this task may be labelled
    * `user_instruction`; see src/memory/memory-provenance.ts. Absent = unknown,
    * which is treated as not the owner. Persisted so a resumed job keeps it.
@@ -858,7 +858,7 @@ export interface ShellPolicy {
   split_chained_commands: boolean;
   max_execution_time: string;
   /**
-   * #PRNUM: OS sandbox for shell commands (Seatbelt on macOS, bubblewrap on
+   * #325: OS sandbox for shell commands (Seatbelt on macOS, bubblewrap on
    * Linux, the SDK sandbox on the Claude path). "auto" (default) uses it when
    * available; "required" refuses commands it cannot sandbox; "off" disables it.
    */

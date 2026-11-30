@@ -1,5 +1,5 @@
 /**
- * HaltSwitch — the kill switch (#PRNUM).
+ * HaltSwitch — the kill switch (#325).
  *
  * Before this, `Orchestrator.cancelTask()` existed with no caller, and the only
  * way to stop Zora was `zora-agent stop` on the machine she runs on. Lesse's

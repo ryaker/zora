@@ -1,5 +1,5 @@
 /**
- * #PRNUM: the kill switch. Halting denies every tool call (on every canUseTool
+ * #325: the kill switch. Halting denies every tool call (on every canUseTool
  * the PolicyEngine builds), survives a restart, and can be flipped from a
  * channel only by the owner.
  */

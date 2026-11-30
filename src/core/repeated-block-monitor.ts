@@ -1,6 +1,6 @@
 /**
  * RepeatedBlockMonitor — tell the owner when Zora keeps hitting the same wall
- * (#PRNUM).
+ * (#325).
  *
  * Lesse's hard problem: well-meant persistence and misbehaviour look alike.
  * Repeated attempts to reach a host that is not allowed could be Zora trying

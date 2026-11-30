@@ -54,10 +54,10 @@ export { toolFilterMatches };
 
 export class ToolHookRunner {
   private readonly _hooks: ToolHook[] = [];
-  /** #PRNUM: observers of blocked calls (repeated-block notice). Never affect the verdict. */
+  /** #325: observers of blocked calls (repeated-block notice). Never affect the verdict. */
   private readonly _blockListeners: Array<(ctx: ToolCallContext, reason: string, hook: string) => void> = [];
 
-  /** #PRNUM: be told about every call a before-hook blocks. Listener errors are swallowed. */
+  /** #325: be told about every call a before-hook blocks. Listener errors are swallowed. */
   onBlocked(listener: (ctx: ToolCallContext, reason: string, hook: string) => void): void {
     this._blockListeners.push(listener);
   }

@@ -46,7 +46,7 @@ export interface DashboardOptions {
   steeringManager: SteeringManager;
   authMonitor: AuthMonitor;
   submitTask?: SubmitTaskFn;
-  /** #PRNUM: kill switch. Routes answer 503 when unset. */
+  /** #325: kill switch. Routes answer 503 when unset. */
   haltSwitch?: {
     halt(by: string, reason?: string): Promise<{ cancelled: string[] }>;
     resume(by: string): Promise<unknown>;
@@ -423,7 +423,7 @@ export class DashboardServer {
       }
     });
 
-    // --- #PRNUM: kill switch ---
+    // --- #325: kill switch ---
     // Behind the same bearer auth as every /api route. A halted Zora has no
     // tools, so she cannot call /api/resume on herself.
 

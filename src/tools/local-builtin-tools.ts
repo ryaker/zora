@@ -48,7 +48,7 @@ export interface LocalToolContext {
    */
   allowPath?: (absPath: string) => boolean;
   /**
-   * #PRNUM: how to launch a shell command. The provider supplies one built
+   * #325: how to launch a shell command. The provider supplies one built
    * from policy (OS sandbox + scrubbed env, see security/shell-sandbox.ts).
    * Absent = plain `bash -c` with a scrubbed environment.
    */
@@ -231,7 +231,7 @@ const Bash: LocalToolDefinition = {
     const command = requireString(input, 'command');
     const timeout = Math.min(600_000, Math.max(1_000, Number(input['timeout'] ?? 120_000)));
     return new Promise((resolve) => {
-      // #PRNUM: never the daemon's full environment, and inside the OS sandbox
+      // #325: never the daemon's full environment, and inside the OS sandbox
       // when one is available, so an allowed interpreter (`node -e`) cannot
       // step outside the path and network policy that judged the command line.
       let launch: { file: string; args: string[]; env: NodeJS.ProcessEnv };

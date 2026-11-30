@@ -1,5 +1,5 @@
 /**
- * #PRNUM: one notice to the owner when Zora is refused on the same thing
+ * #325: one notice to the owner when Zora is refused on the same thing
  * repeatedly. It never judges and never blocks; it only tells him.
  */
 import { describe, it, expect, vi } from 'vitest';

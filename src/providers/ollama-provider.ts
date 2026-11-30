@@ -56,7 +56,7 @@ export interface OllamaProviderOptions {
   endpoint?: string;
   /** #254: working directory for Bash. Defaults to process.cwd(). */
   cwd?: string;
-  /** #PRNUM: the Zora config dir whose control files the shell sandbox protects (plus ~/.zora always). */
+  /** #325: the Zora config dir whose control files the shell sandbox protects (plus ~/.zora always). */
   zoraDir?: string;
   /**
    * #279: MCP client for `[mcp.servers]` connectors (Gmail, Drive, …). Shared
@@ -119,7 +119,7 @@ export class OllamaProvider implements LLMProvider {
   private readonly _cwd: string;
   private readonly _policy: ZoraPolicy | undefined;
   private readonly _allowPath: (absPath: string) => boolean;
-  /** #PRNUM: OS sandbox for the bash tool, built once from policy. */
+  /** #325: OS sandbox for the bash tool, built once from policy. */
   private readonly _wrapShell: (command: string) => SandboxedCommand;
 
   /** Track active requests by jobId for abort support */

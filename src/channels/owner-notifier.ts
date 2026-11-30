@@ -1,6 +1,6 @@
 /**
  * OwnerNotifier — sends Zora's own notices to the owner by direct message on
- * whichever channels he is reachable (#PRNUM).
+ * whichever channels he is reachable (#325).
  *
  * Used by the daily audit fingerprint and the repeated-block notice. Same
  * targeting as approval questions (`ChannelApprovalBridge`): the configured

@@ -279,7 +279,7 @@ async function main() {
       });
       return jobId;
     },
-    // #PRNUM: kill switch for the dashboard.
+    // #325: kill switch for the dashboard.
     haltSwitch: {
       halt: (by, reason) => orchestrator.halt(by, reason),
       resume: (by) => orchestrator.resume(by),
@@ -300,7 +300,7 @@ async function main() {
   // ERR-21: one per team mailbox channel, stopped on shutdown.
   const teamWatchdogs: BridgeWatchdog[] = [];
   let approvalBridge: ChannelApprovalBridge | undefined;
-  // #PRNUM: Zora's own notices to the owner (audit fingerprint, repeated blocks).
+  // #325: Zora's own notices to the owner (audit fingerprint, repeated blocks).
   let ownerNotifier: OwnerNotifier | undefined;
   let auditAnchor: AuditAnchor | undefined;
 
@@ -482,7 +482,7 @@ async function main() {
     log.info('No channel-policy.toml found — multi-channel architecture disabled');
   }
 
-  // #PRNUM: daily audit-log fingerprint to the owner, so a rewritten log can be
+  // #325: daily audit-log fingerprint to the owner, so a rewritten log can be
   // spotted against a copy Zora cannot edit, and the repeated-block notice.
   // Both need someone to send to.
   if (ownerNotifier && ownerNotifier.ownerCount > 0) {
@@ -493,7 +493,7 @@ async function main() {
       notify: (text) => notifier.notify(text),
     });
     auditAnchor.start();
-    // #PRNUM: one notice when Zora is refused on the same thing repeatedly.
+    // #325: one notice when Zora is refused on the same thing repeatedly.
     orchestrator.setRepeatedBlockMonitor(new RepeatedBlockMonitor({ notify: (text) => notifier.notify(text) }));
   } else {
     log.warn('No owner reachable on a channel — daily audit fingerprint and repeated-block notices disabled');

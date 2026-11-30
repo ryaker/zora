@@ -1,5 +1,5 @@
 /**
- * AuditAnchor — a daily fingerprint of the audit log, sent to the owner (#PRNUM).
+ * AuditAnchor — a daily fingerprint of the audit log, sent to the owner (#325).
  *
  * The security audit log is hash-chained: each entry carries the hash of the
  * one before. That catches an edit in the middle, but not a rewrite of the

@@ -1,5 +1,5 @@
 /**
- * #PRNUM: a memory's "user_instruction" label comes from where the task came
+ * #325: a memory's "user_instruction" label comes from where the task came
  * from, never from the model. Only Richard's own requests may carry it.
  */
 import { describe, it, expect } from 'vitest';

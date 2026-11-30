@@ -189,9 +189,9 @@ export class Orchestrator {
   private _approvalQueue?: ApprovalQueue; // SEC-FIX-2: wired into policyEngine during boot()
   private _irreversibilityScorer?: IrreversibilityScorerHook; // SEC-27: the other approval-queue consumer
   private _auditLogger!: AuditLogger;
-  /** #PRNUM: owner-operated kill switch; see src/security/halt-switch.ts. */
+  /** #325: owner-operated kill switch; see src/security/halt-switch.ts. */
   private _haltSwitch!: HaltSwitch;
-  /** #PRNUM: notices the owner about repeated refusals; set by the daemon. */
+  /** #325: notices the owner about repeated refusals; set by the daemon. */
   private _blockMonitor?: RepeatedBlockMonitor;
 
   // Per-job capability tokens (keyed by jobId) for worker isolation enforcement
@@ -467,7 +467,7 @@ export class Orchestrator {
     this._notifications = new NotificationTools(this._config.notifications);
     this._policyEngine = new PolicyEngine(this._policy);
 
-    // #PRNUM: the kill switch. Read before anything can run, so a halt that
+    // #325: the kill switch. Read before anything can run, so a halt that
     // was in force before a restart is still in force after it. Watching the
     // file is how `zora-agent halt` on the command line reaches a running daemon.
     this._haltSwitch = new HaltSwitch(path.join(this._baseDir, 'state'));
@@ -956,7 +956,7 @@ export class Orchestrator {
         p.setSystemNoticeHandler((notice) => this._auditSettingsNotice(notice));
       }
     }
-    // #PRNUM: hook-chain blocks feed the repeated-block notice too.
+    // #325: hook-chain blocks feed the repeated-block notice too.
     this._toolHookRunner.onBlocked((ctx, reason) => this._recordBlock(ctx.tool, ctx.arguments, reason));
     this._toolHookRunner.register(new RateLimitHook([
       { tool: 'bash', maxCalls: 60, windowMs: 60_000 },
@@ -1321,7 +1321,7 @@ export class Orchestrator {
    * @throws If no provider is available or all failover attempts fail.
    */
   async submitTask(options: SubmitTaskOptions): Promise<string> {
-    // #PRNUM: while halted nothing starts: not a channel task, not a routine,
+    // #325: while halted nothing starts: not a channel task, not a routine,
     // not a subagent. The caller gets a plain error it can show the sender.
     if (this._haltSwitch?.isHalted()) throw new HaltedError();
     const jobId = options.jobId ?? `job_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -1434,7 +1434,7 @@ export class Orchestrator {
       turnsConsumed: 0,
     };
 
-    // #PRNUM: where this task came from decides whether its memories may be
+    // #325: where this task came from decides whether its memories may be
     // labelled as Richard's instruction. Set here, from the submitter, never
     // from anything the model writes.
     const origin = originFromChannel(options.channelContext?.capability);
@@ -1483,7 +1483,7 @@ export class Orchestrator {
       });
     }
 
-    // #PRNUM: observe the final verdict (policy, token and channel gates
+    // #325: observe the final verdict (policy, token and channel gates
     // together) for the repeated-block notice. Never changes the verdict.
     taskContext.canUseTool = this._observeDenials(taskContext.canUseTool);
 
@@ -1577,7 +1577,7 @@ export class Orchestrator {
   }
 
   /**
-   * #PRNUM: stop everything. Denies every tool call from now on, cancels every
+   * #325: stop everything. Denies every tool call from now on, cancels every
    * running task, and refuses new ones until `resume()`. Survives a restart.
    *
    * @param by who flipped it, for the audit log (e.g. "slack:U123", "dashboard").
@@ -1594,7 +1594,7 @@ export class Orchestrator {
     return { state, cancelled };
   }
 
-  /** #PRNUM: lift a halt. Only the owner's own channels reach this. */
+  /** #325: lift a halt. Only the owner's own channels reach this. */
   async resume(by: string): Promise<HaltState> {
     this._assertBooted();
     const state = this._haltSwitch.resume(by);
@@ -1603,7 +1603,7 @@ export class Orchestrator {
   }
 
   /**
-   * #PRNUM: route refusals to a RepeatedBlockMonitor (the daemon supplies one
+   * #325: route refusals to a RepeatedBlockMonitor (the daemon supplies one
    * when an owner is reachable). Hook-chain blocks are observed in boot().
    */
   setRepeatedBlockMonitor(monitor: RepeatedBlockMonitor): void {
@@ -1627,7 +1627,7 @@ export class Orchestrator {
     return wrapped as unknown as T;
   }
 
-  /** #PRNUM: current kill-switch state. */
+  /** #325: current kill-switch state. */
   haltStatus(): HaltState {
     this._assertBooted();
     return this._haltSwitch.status();
@@ -2429,7 +2429,7 @@ export class Orchestrator {
    * Runs fire-and-forget — errors are caught by the caller.
    */
   private async _runExtractionAsync(taskContext: TaskContext): Promise<void> {
-    // #PRNUM: a halt stops background model calls too, not only tools.
+    // #325: a halt stops background model calls too, not only tools.
     if (this._haltSwitch?.isHalted()) return;
     // Collect conversation text from job history
     const messages = taskContext.history
@@ -2529,7 +2529,7 @@ export class Orchestrator {
           type: item.type,
           summary: item.summary,
           source: item.source || taskContext.jobId,
-          // #PRNUM: the extraction LLM's label is capped by the task's origin,
+          // #325: the extraction LLM's label is capped by the task's origin,
           // like memory_save's. A teammate's conversation is not Richard's word.
           source_type: capSourceType(item.source_type, taskContext.origin ?? UNKNOWN_ORIGIN),
           tags: item.tags,
@@ -2797,7 +2797,7 @@ export class Orchestrator {
       },
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
-      // #PRNUM: the kill switch is checked before anything else, on every call.
+      // #325: the kill switch is checked before anything else, on every call.
       // A task already running when the owner halts gets no further tool.
       if (this._haltSwitch?.isHalted()) return { behavior: 'deny' as const, message: HALTED_MESSAGE };
       const token = this._activeTokens.get(jobId);
@@ -2829,7 +2829,7 @@ export class Orchestrator {
       // connectors reject unknown arguments, so every Gmail and Calendar call
       // from Ollama failed with "__jobId unexpected keyword argument".
       const verdict = await policyCanUseTool(tool, input, options);
-      // #PRNUM: a memory_save from a task that is not Richard's own cannot label
+      // #325: a memory_save from a task that is not Richard's own cannot label
       // itself as his instruction. Only lowers the label, never raises it, and
       // touches no other tool's arguments.
       if (verdict.behavior === 'allow') {

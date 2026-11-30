@@ -1,5 +1,5 @@
 /**
- * #PRNUM: the shell sandbox turns policy into OS-enforced limits, so an
+ * #325: the shell sandbox turns policy into OS-enforced limits, so an
  * allowed interpreter (`node -e`) cannot write outside allowed_paths, touch
  * Zora's control files (audit log, halt state, policy), read secrets, or see
  * the daemon's environment.

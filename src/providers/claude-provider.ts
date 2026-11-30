@@ -176,7 +176,7 @@ export interface ClaudeProviderOptions {
 
   /** Working directory for the agent. Defaults to process.cwd(). */
   cwd?: string;
-  /** #PRNUM: Zora config dir whose control files the shell sandbox protects (plus ~/.zora always). */
+  /** #325: Zora config dir whose control files the shell sandbox protects (plus ~/.zora always). */
   zoraDir?: string;
 
   /** System prompt prefix. */
@@ -237,7 +237,7 @@ export class ClaudeProvider implements LLMProvider {
   private readonly _hooks: ZoraSdkHooks;
   /** SEC-23: source for the policy-derived static tool bans. */
   private readonly _policy: ZoraPolicy | undefined;
-  /** #PRNUM: SDK `sandbox` option derived from policy; undefined = off. */
+  /** #325: SDK `sandbox` option derived from policy; undefined = off. */
   private readonly _sandbox: Record<string, unknown> | undefined;
 
   /** Active queries indexed by jobId for abort support */
@@ -443,7 +443,7 @@ export class ClaudeProvider implements LLMProvider {
     if (enforced.allowedTools) {
       sdkOptions['allowedTools'] = enforced.allowedTools;
     }
-    // #PRNUM: OS sandbox for the SDK's Bash, from the same policy-derived spec
+    // #325: OS sandbox for the SDK's Bash, from the same policy-derived spec
     // as the Ollama bash tool. Undefined when policy or mode leave it off.
     if (!noTools && this._sandbox) {
       sdkOptions['sandbox'] = this._sandbox;
