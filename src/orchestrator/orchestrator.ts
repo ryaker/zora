@@ -61,6 +61,7 @@ import { FlagManager } from '../steering/flag-manager.js';
 import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
+import { applyMemoryProvenance, capSourceType, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
@@ -1410,6 +1411,11 @@ export class Orchestrator {
       turnsConsumed: 0,
     };
 
+    // #PRNUM: where this task came from decides whether its memories may be
+    // labelled as Richard's instruction. Set here, from the submitter, never
+    // from anything the model writes.
+    const origin = originFromChannel(options.channelContext?.capability);
+
     // Build task context
     const taskContext: TaskContext = {
       jobId,
@@ -1425,12 +1431,13 @@ export class Orchestrator {
       maxTurns: options.maxTurns,
       toolAllowlist: options.toolAllowlist,
       grants: options.grants,
+      origin,
       errorBudget,
       customTools,
       // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
       // parsed and then dropped: no provider ever received them.
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
-      canUseTool: this._buildTokenAwareCanUseTool(jobId),
+      canUseTool: this._buildTokenAwareCanUseTool(jobId, origin),
       sdkHooks: hookBridge.hooks,
     };
 
@@ -2273,7 +2280,7 @@ export class Orchestrator {
 
     const resumeContext: TaskContext = {
       ...context,
-      canUseTool: this._buildTokenAwareCanUseTool(resumeJobId),
+      canUseTool: this._buildTokenAwareCanUseTool(resumeJobId, context.origin ?? UNKNOWN_ORIGIN),
       // #279: connectors come from current config, never from the persisted
       // context (the retry queue strips them because they carry secrets).
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
@@ -2405,7 +2412,9 @@ export class Orchestrator {
           type: item.type,
           summary: item.summary,
           source: item.source || taskContext.jobId,
-          source_type: item.source_type,
+          // #PRNUM: the extraction LLM's label is capped by the task's origin,
+          // like memory_save's. A teammate's conversation is not Richard's word.
+          source_type: capSourceType(item.source_type, taskContext.origin ?? UNKNOWN_ORIGIN),
           tags: item.tags,
           category: item.category,
         });
@@ -2660,7 +2669,7 @@ export class Orchestrator {
    * token restrictions on path and command inputs before delegating to the
    * policy engine. Call this once per job to get a closure bound to jobId.
    */
-  private _buildTokenAwareCanUseTool(jobId: string): (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
+  private _buildTokenAwareCanUseTool(jobId: string, origin: TaskOrigin = UNKNOWN_ORIGIN): (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
     // #233: grants are read lazily from the job's token (never from tool input).
     const policyCanUseTool = this._policyEngine.createCanUseTool(
       () => this._activeTokens.get(jobId)?.grants,
@@ -2699,7 +2708,16 @@ export class Orchestrator {
       // `updatedInput`, which becomes the arguments the tool runs with. Strict
       // connectors reject unknown arguments, so every Gmail and Calendar call
       // from Ollama failed with "__jobId unexpected keyword argument".
-      return policyCanUseTool(tool, input, options);
+      const verdict = await policyCanUseTool(tool, input, options);
+      // #PRNUM: a memory_save from a task that is not Richard's own cannot label
+      // itself as his instruction. Only lowers the label, never raises it, and
+      // touches no other tool's arguments.
+      if (verdict.behavior === 'allow') {
+        const base = verdict.updatedInput ?? input;
+        const rewritten = applyMemoryProvenance(tool, base, origin);
+        if (rewritten !== base) return { ...verdict, updatedInput: rewritten };
+      }
+      return verdict;
     };
   }
 

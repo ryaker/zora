@@ -320,6 +320,13 @@ export interface TaskContext {
   toolAllowlist?: string[];
   /** #233: per-job action grants (trusted, set by the submitter). Persisted so a resumed job keeps them. */
   grants?: ActionGrant[];
+  /**
+   * #PRNUM: where the task came from, set by the orchestrator (never by the
+   * model). Decides whether memories saved by this task may be labelled
+   * `user_instruction`; see src/memory/memory-provenance.ts. Absent = unknown,
+   * which is treated as not the owner. Persisted so a resumed job keeps it.
+   */
+  origin?: { ownerInstructed: boolean; label: string };
   timeout?: number;
   /** ERR-09: Hard recovery budget — tracks retry and turn limits */
   errorBudget?: ErrorBudget;
