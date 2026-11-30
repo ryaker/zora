@@ -520,6 +520,18 @@ describe('PERF-06 — custom tools built once at boot', () => {
     expect(a).not.toBe(b);
   }, 30_000);
 
+  it('#279 follow-up: an allowed call runs with exactly the arguments the model sent (no internal __jobId)', async () => {
+    const o = orchestrator as unknown as {
+      _buildTokenAwareCanUseTool(id: string): (t: string, i: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string; updatedInput?: Record<string, unknown> }>;
+    };
+    const args = { query: 'meeting notes' };
+    const r = await o._buildTokenAwareCanUseTool('job-x')('mcp__zora-tools__memory_search', args, { signal: new AbortController().signal });
+    expect(r.behavior).toBe('allow');
+    // updatedInput replaces the arguments the tool runs with; strict connectors
+    // (workspace-mcp's Gmail and Calendar) reject any key they don't declare.
+    expect(r.updatedInput ?? args).toEqual(args);
+  }, 30_000);
+
   it('#202: an unscoped job past token expiry still gets non-path/command tools (expiry must not newly gate every tool)', async () => {
     const o = orchestrator as unknown as {
       _activeTokens: Map<string, { expiresAt: Date }>;
