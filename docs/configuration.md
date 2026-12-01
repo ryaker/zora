@@ -692,3 +692,15 @@ enabled = false
 tools = []
 audit_dry_runs = true
 ```
+
+## `[advisor]` (consult_advisor tool)
+
+On by default (set `enabled = false` to opt out). When a second, non-rank-1 `claude-sdk` provider is configured, the executor (e.g. Ollama) gets a `consult_advisor` tool. It makes one tool-less frontier call and returns text; the advisor never acts. Arguments pass through the normal PreToolUse hooks (secret redaction), advice is scanned by LeakDetector, and each call is audited. It uses the same Anthropic credential as the `claude-sdk` provider (no separate key). If a call fails for any reason (credits exhausted, 400/402/429, timeout, network, missing credential) the executor is told to proceed without advice; the advisor then rests for 10 minutes, and one audit line records the failure.
+
+```toml
+[advisor]
+enabled = true               # default; false turns it off
+model = "claude-fable-5-2"   # default
+max_calls_per_task = 3       # default
+max_calls_per_day = 20       # default
+```

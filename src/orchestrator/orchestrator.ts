@@ -65,6 +65,7 @@ import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
 import { HaltSwitch, HaltedError, HALTED_MESSAGE, haltReply, parseHaltCommand, type HaltState, type HaltResult } from '../security/halt-switch.js';
 import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, OWNER_CHANNEL_ROLE, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
+import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT } from '../tools/advisor-tool.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
 import { createInstallSkillTool } from '../tools/install-skill-tool.js';
@@ -1847,6 +1848,8 @@ export class Orchestrator {
     // ERR-20: remember which provider is running this job so cancelTask(jobId)
     // has something to abort. Rebound on every failover hop.
     this._activeJobProviders.set(taskContext.jobId, provider);
+    // #261: bind the job id for the advisor tool's per-task call cap.
+    advisorJobContext.enterWith(taskContext.jobId);
 
     // Tell the model the time, its provider/model and Zora's version. They come
     // from the daemon, so no tool or file access is needed. Rewritten on every
@@ -2846,7 +2849,48 @@ export class Orchestrator {
       browserTools = createBrowserTools(this._browserSession);
     }
 
-    return [...permissionTools, ...memoryTools, ...graphTools, recallContextTool, ...skillTools, planWorkflowTool, ...subagentTools, ...spawnTools, transcribeTool, ...browserTools];
+
+    // #261: consult_advisor. On by default (Richard, Nov 30 2026; `[advisor] enabled = false` opts out). Registered only when not disabled AND a claude-sdk
+    // provider exists that is not the rank-1 provider (a frontier model
+    // advising itself is pointless). Tool-less single turn; see advisor-tool.ts.
+    const advisorTools: CustomToolDefinition[] = [];
+    const advisorCfg = this._config.advisor;
+    if (advisorCfg?.enabled !== false) {
+      const ranked = [...(this._config.providers ?? [])].filter(p => p.enabled).sort((a, b) => a.rank - b.rank);
+      const frontier = ranked.slice(1).find(p => p.type === 'claude-sdk');
+      if (frontier) {
+        advisorTools.push(createAdvisorTool({
+          config: advisorCfg ?? {},
+          leakDetector: this._leakDetector,
+          ask: (prompt, model) => new ProviderPromptRunner({
+            selectProvider: (t) => this._router.selectProvider(t),
+            modelPreference: frontier.name,
+            modelOverride: model,
+            systemPrompt: ADVISOR_SYSTEM_PROMPT,
+            jobLabel: 'advisor',
+            disableTools: true,
+            maxTurns: 1,
+            canUseTool: this._policyEngine.createCanUseTool(),
+            hooks: buildSdkHooks(this._toolHookRunner, () => 'advisor'),
+            timeoutMs: 120_000,
+          }).run(prompt),
+          audit: (e) => {
+            void this._auditLogger.log({
+              jobId: e.jobId,
+              eventType: 'tool_invocation',
+              timestamp: new Date().toISOString(),
+              provider: frontier.name,
+              toolName: 'consult_advisor',
+              parameters: { model: e.model, promptChars: e.promptChars },
+              result: { outcome: e.outcome, outputChars: e.outputChars },
+            });
+          },
+        }));
+      } else {
+        log.info('[advisor] no non-primary claude-sdk provider is configured; consult_advisor not registered');
+      }
+    }
+    return [...permissionTools, ...memoryTools, ...graphTools, recallContextTool, ...skillTools, planWorkflowTool, ...subagentTools, ...spawnTools, transcribeTool, ...browserTools, ...advisorTools];
   }
 
   /**
