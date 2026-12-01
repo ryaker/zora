@@ -6,11 +6,11 @@ Messages go through the same ChannelManager pipeline as Signal/Telegram: identit
 ## Slack app (Richard / workspace admin)
 
 1. Create an app, enable **Socket Mode**, create an app-level token with `connections:write` (`xapp-…`).
-2. Bot scopes: `app_mentions:read`, `chat:write`, `im:history`, `im:read`, `im:write`.
+2. Bot scopes: `app_mentions:read`, `chat:write`, `files:read`, `im:history`, `im:read`, `im:write`.
 3. Subscribe to bot events: `app_mention`, `message.im`.
 4. Install to the workspace (`xoxb-…`) and invite the bot to `#zora-agents`.
 5. **Interactivity & Shortcuts → Interactivity: On** (#327). Under Socket Mode there is no Request URL to fill in; just turn it on and save. This makes the Allow / Deny buttons on approval questions work. Without it Slack shows an error when a button is pressed, and a typed `yes` / `no` still works.
-6. **`files:read`** (#338), so Zora can see screenshots and photos you send her. Without it she still gets the message, and tells you she couldn't download the image.
+6. **Already installed before #338?** Add the `files:read` scope and reinstall the app (Slack applies new scopes only on reinstall), so Zora can download screenshots and photos you send her. Without it she still gets the message, and tells you she couldn't download the image.
 7. Optional: to reply in a thread Zora answered without mentioning her again, add the scope `channels:history` (and `groups:history` for private channels) and the event `message.channels` (`message.groups`), then reinstall. Zora still ignores every other channel message.
 
 ## Images (#338)
