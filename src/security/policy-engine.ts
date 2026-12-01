@@ -20,6 +20,7 @@
  */
 
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import fs from 'node:fs';
 import type { ZoraPolicy, FilesystemPolicy } from '../types.js';
@@ -28,6 +29,7 @@ import type { BudgetStatus, DryRunResult } from './security-types.js';
 import type { IntentCapsuleManager } from './intent-capsule.js';
 import type { AuditLogger } from './audit-logger.js';
 import type { ApprovalQueue } from '../core/approval-queue.js';
+import { buildReversal, realReversalEnv } from './reversal.js';
 import { findCoveringGrant, parseGitPush, type ActionGrant } from './action-grants.js';
 import {
   shellTokenize,
@@ -42,6 +44,10 @@ import {
 import { createLogger } from '../utils/logger.js';
 import { normalizeToolName, toolFilterMatches, isDriftSafeRead, isDriftSafeMemoryWrite } from './tool-names.js';
 import { isDriftSafeBrowserCall, isDriftExemptBrowserOpen, zoraBrowserToolName } from '../tools/browser/classify.js';
+
+function reversalKey(tool: string, input: Record<string, unknown>): string {
+  return `${normalizeToolName(tool)}|${JSON.stringify(input)}`;
+}
 
 const log = createLogger('policy-engine');
 
@@ -115,6 +121,8 @@ export class PolicyEngine {
   // ─── Intent Capsule (ASI01) ─────────────────────────────────────
   private _intentCapsuleManager?: IntentCapsuleManager;
   private _auditLogger?: AuditLogger;
+  /** #310: reversals recorded before a call ran, waiting for its outcome. */
+  private readonly _pendingReversals = new Map<string, { reversalId: string; kind: string }>();
   /** #325: see setHaltCheck(). */
   private _haltCheck?: () => string | null;
 
@@ -411,22 +419,60 @@ export class PolicyEngine {
    * `detail` is the command text and may hold secrets; it goes through the
    * logger's normal path, which is the same data the tool log already holds.
    */
-  private async _recordGrantUse(grantId: string, action: string, toolName: string, detail: string): Promise<boolean> {
+  private async _recordGrantUse(
+    grantId: string,
+    action: string,
+    toolName: string,
+    detail: string,
+    input: Record<string, unknown> = {},
+  ): Promise<boolean> {
     if (!this._auditLogger) return true;
     try {
+      // #310: the inverse is worked out and written BEFORE the action runs, in the
+      // same entry that records the skipped prompt. buildReversal never throws.
+      const reversal = { ...(await buildReversal(action, toolName, input, realReversalEnv())), reversalId: randomUUID() };
       await this._auditLogger.log({
         jobId: this._sessionId ?? 'unknown',
         eventType: 'grant_applied',
         timestamp: new Date().toISOString(),
         provider: 'policy-engine',
         toolName,
-        parameters: { action, grantId, detail },
+        parameters: { action, grantId, detail, reversal },
         result: { approvalSkipped: true },
       });
+      this._pendingReversals.set(reversalKey(toolName, input), { reversalId: reversal.reversalId, kind: reversal.kind });
       return true;
     } catch (err) {
       log.error({ err, grantId, action }, 'could not audit grant use — falling back to approval');
       return false;
+    }
+  }
+
+  /**
+   * #310: called after a grant-covered tool finishes. Writes the outcome entry
+   * that links back to the `reversal` by id: `applied:false` makes undo skip the
+   * item; for a commit it also records the sha this job made, so undo never
+   * reverts a commit it did not record. No-op when the call had no reversal.
+   */
+  async settleReversal(toolName: string, input: Record<string, unknown>, failed: boolean): Promise<void> {
+    const key = reversalKey(toolName, input);
+    const pending = this._pendingReversals.get(key);
+    if (!pending || !this._auditLogger) return;
+    this._pendingReversals.delete(key);
+    try {
+      let commit: string | undefined;
+      if (!failed && pending.kind === 'git_commit') commit = (await realReversalEnv().gitHead(process.cwd())) ?? undefined;
+      await this._auditLogger.log({
+        jobId: this._sessionId ?? 'unknown',
+        eventType: 'grant_result',
+        timestamp: new Date().toISOString(),
+        provider: 'policy-engine',
+        toolName,
+        parameters: { reversalId: pending.reversalId, applied: !failed, ...(commit ? { commit } : {}) },
+        result: {},
+      });
+    } catch (err) {
+      log.error({ err }, 'could not audit grant outcome — undo will rely on state checks');
     }
   }
 
@@ -786,7 +832,7 @@ export class PolicyEngine {
           // Skipping the prompt without a durable record would make a grant invisible,
           // so when an audit logger is wired and the write fails we fall back to the
           // normal approval path instead of running unrecorded.
-          const recorded = await this._recordGrantUse(grant.id, action, toolName, detail);
+          const recorded = await this._recordGrantUse(grant.id, action, toolName, detail, input);
           if (!recorded) grant = null;
         }
         if (grant) {
