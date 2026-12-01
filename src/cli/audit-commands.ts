@@ -31,6 +31,8 @@ import type {
   ChainVerificationResult,
 } from '../security/audit-logger.js';
 import type { AuditEntry } from '../security/security-types.js';
+import { redactSecrets } from '../hooks/built-in/audit-log.js';
+import { toolNameEquals } from '../security/tool-names.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('audit-commands');
@@ -64,6 +66,8 @@ interface ToolLogLine {
   jobId?: string;
   tool?: string;
   durationMs?: number;
+  arguments?: unknown;
+  result?: unknown;
 }
 
 /**
@@ -73,6 +77,10 @@ interface ToolLogLine {
  * `ts`, not `timestamp`, so every line failed the `e.timestamp >= start` filter
  * and the command printed "No audit entries found" over a file full of entries.
  */
+function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
 function normaliseToolLogEntry(raw: ToolLogLine, index: number): AuditEntry | null {
   if (!raw.ts || !raw.tool) return null;
   return {
@@ -82,8 +90,8 @@ function normaliseToolLogEntry(raw: ToolLogLine, index: number): AuditEntry | nu
     timestamp: raw.ts,
     provider: 'tool-hook',
     toolName: raw.tool,
-    parameters: {},
-    result: {},
+    parameters: asRecord(raw.arguments),
+    result: asRecord(raw.result),
     previousHash: '',
     hash: '',
   };
@@ -118,6 +126,56 @@ function applyFilter(entries: AuditEntry[], filter: AuditFilter): AuditEntry[] {
     if (filter.endTime && !(e.timestamp <= filter.endTime)) return false;
     return true;
   });
+}
+
+const TRACE_FIELD_MAX = 200;
+
+function brief(v: unknown): string {
+  // Same redaction the writer applies, run again at display so a line written
+  // by an older build (or a security-log entry) cannot leak a secret here.
+  const s = JSON.stringify(redactSecrets(v)) ?? '';
+  return s.length > TRACE_FIELD_MAX ? s.slice(0, TRACE_FIELD_MAX) + '…' : s;
+}
+
+/**
+ * #333: render one job as a timeline answering "why was this allowed?".
+ * Read-only. A tool-log line means the call ran (the hook fires after the
+ * call); security-log entries beside it (grant_applied, policy_violation,
+ * goal_drift...) say which rule or grant decided. A security entry with no
+ * tool-log line for the same tool is a call that did not run.
+ */
+export function formatTrace(entries: AuditEntry[]): string[] {
+  const lines: string[] = [];
+  for (const e of entries) {
+    const when = e.timestamp;
+    if (e.provider === 'tool-hook') {
+      lines.push(`${when}  RAN      ${e.toolName}  args=${brief(e.parameters)}`);
+      continue;
+    }
+    const p = e.parameters as Record<string, unknown>;
+    switch (e.eventType) {
+      case 'grant_applied':
+        lines.push(
+          `${when}  GRANT    ${e.toolName}  approval skipped by grant ${String(p['grantId'] ?? '?')}` +
+            (p['detail'] ? `  (${brief(p['detail'])})` : ''),
+        );
+        break;
+      case 'policy_violation':
+        lines.push(`${when}  DENIED   ${e.toolName}  policy_violation  ${brief({ ...p, ...e.result })}`);
+        break;
+      case 'goal_drift':
+        lines.push(`${when}  DRIFT    ${e.toolName}  ${brief({ ...p, ...e.result })}`);
+        break;
+      default:
+        lines.push(`${when}  ${e.eventType.toUpperCase()}  ${e.toolName}  ${brief({ ...p, ...e.result })}`);
+    }
+  }
+  return lines;
+}
+
+/** Narrow a trace to one tool, matching names the way the policy engine does. */
+export function traceForTool(entries: AuditEntry[], tool: string): AuditEntry[] {
+  return entries.filter((e) => toolNameEquals(e.toolName, tool));
 }
 
 /** Print one verification result. Returns the exit code it implies (0 = fine). */
@@ -156,6 +214,8 @@ export function registerAuditCommands(
     .option('--job <jobId>', 'Filter by job ID')
     .option('--type <eventType>', 'Filter by event type')
     .option('--verify', 'Verify hash chain integrity of the security event log')
+    .option('--trace', 'With --job: timeline of why each tool call ran or was denied (grants, policy, drift)')
+    .option('--tool <name>', 'With --trace: only this tool')
     .option('--file <path>', 'Read/verify this log file instead of the configured ones')
     .action(
       async (opts: {
@@ -163,6 +223,8 @@ export function registerAuditCommands(
         job?: string;
         type?: string;
         verify?: boolean;
+        trace?: boolean;
+        tool?: string;
         file?: string;
       }) => {
         const toolLogPath = opts.file ?? getAuditLogPath();
@@ -205,6 +267,22 @@ export function registerAuditCommands(
         const entries = [...securityEntries, ...toolEntries].sort((a, b) =>
           a.timestamp.localeCompare(b.timestamp),
         );
+
+        if (opts.trace) {
+          if (!opts.job) {
+            console.error('--trace needs --job <jobId>');
+            process.exitCode = 1;
+            return;
+          }
+          const traced = opts.tool ? traceForTool(entries, opts.tool) : entries;
+          if (traced.length === 0) {
+            console.log('No audit entries found for the given filters.');
+            return;
+          }
+          console.log(`Trace for job ${opts.job} (${traced.length} events):\n`);
+          for (const line of formatTrace(traced)) console.log(`  ${line}`);
+          return;
+        }
 
         if (entries.length === 0) {
           console.log('No audit entries found for the given filters.');

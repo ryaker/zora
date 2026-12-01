@@ -8,7 +8,8 @@ import path from 'node:path';
 import os from 'node:os';
 import type { ToolHook, ToolCallContext, ToolHookResult } from '../tool-hook-runner.js';
 
-function redactSecrets(obj: unknown, depth = 0): unknown {
+/** Exported so the audit viewer (#333) redacts exactly as the writer does. */
+export function redactSecrets(obj: unknown, depth = 0): unknown {
   if (depth > 5 || obj === null || obj === undefined) return obj;
   if (typeof obj === 'string') {
     return obj.replace(/(?:key|token|secret|password|auth|bearer)\s*[:=]\s*[^\s,}"']+/gi, (m) => {
