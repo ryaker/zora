@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createAdvisorTool, advisorJobContext, ADVISOR_EXHAUSTED_MESSAGE, ADVISOR_UNAVAILABLE_MESSAGE, ADVISOR_COOLDOWN_MS } from '../../../src/tools/advisor-tool.js';
+import { createAdvisorTool, advisorJobContext, ADVISOR_EXHAUSTED_MESSAGE, ADVISOR_UNAVAILABLE_MESSAGE, ADVISOR_COOLDOWN_MS, AdvisorProviderMismatchError } from '../../../src/tools/advisor-tool.js';
 import { LeakDetector } from '../../../src/security/leak-detector.js';
 import { DEFAULT_ADVISOR_MODEL } from '../../../src/providers/model-defaults.js';
 
@@ -84,5 +84,19 @@ describe('consult_advisor (#261)', () => {
     expect(await call(tool, 'j', {})).toEqual({ error: 'question is required' });
     await call(tool, 'j');
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'ok', model: DEFAULT_ADVISOR_MODEL }));
+  });
+});
+
+describe('consult_advisor provider mismatch (#341)', () => {
+  it('soft-fails and counts nothing when a non-advisor provider was routed', async () => {
+    const ask = vi.fn<(p: string, m: string) => Promise<string>>()
+      .mockRejectedValueOnce(new AdvisorProviderMismatchError('required "claude" but router selected "ollama"'))
+      .mockResolvedValue('real advice');
+    const audit = vi.fn();
+    const tool = createAdvisorTool({ config: { max_calls_per_task: 1, max_calls_per_day: 1 }, ask, leakDetector: new LeakDetector(), audit });
+    expect(await call(tool, 'j')).toEqual({ advice: ADVISOR_UNAVAILABLE_MESSAGE, unavailable: true });
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'provider_mismatch' }));
+    // Caps untouched and no cooldown: the very next call goes through.
+    expect(await call(tool, 'j')).toEqual({ advice: 'real advice' });
   });
 });

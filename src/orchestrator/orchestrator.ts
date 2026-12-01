@@ -55,7 +55,7 @@ import { RetryQueue } from './retry-queue.js';
 import { AuthMonitor } from './auth-monitor.js';
 import { SessionManager, BufferedSessionWriter } from './session-manager.js';
 import { ExecutionLoop, type CustomToolDefinition, defaultTransformContext, type TransformContextFn } from './execution-loop.js';
-import { ProviderPromptRunner, type PromptRunner } from './provider-prompt-runner.js';
+import { ProviderPromptRunner, ProviderMismatchError, type PromptRunner } from './provider-prompt-runner.js';
 import { SteeringManager } from '../steering/steering-manager.js';
 import { FlagManager } from '../steering/flag-manager.js';
 import { MemoryManager } from '../memory/memory-manager.js';
@@ -65,7 +65,7 @@ import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
 import { HaltSwitch, HaltedError, HALTED_MESSAGE, haltReply, parseHaltCommand, type HaltState, type HaltResult } from '../security/halt-switch.js';
 import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, OWNER_CHANNEL_ROLE, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
-import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT } from '../tools/advisor-tool.js';
+import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT, AdvisorProviderMismatchError } from '../tools/advisor-tool.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
 import { createInstallSkillTool } from '../tools/install-skill-tool.js';
@@ -2863,6 +2863,7 @@ export class Orchestrator {
           config: advisorCfg ?? {},
           leakDetector: this._leakDetector,
           ask: (prompt, model) => new ProviderPromptRunner({
+            requireProvider: frontier.name, // #341: never let another model answer as the advisor
             selectProvider: (t) => this._router.selectProvider(t),
             modelPreference: frontier.name,
             modelOverride: model,
@@ -2873,7 +2874,10 @@ export class Orchestrator {
             canUseTool: this._policyEngine.createCanUseTool(),
             hooks: buildSdkHooks(this._toolHookRunner, () => 'advisor'),
             timeoutMs: 120_000,
-          }).run(prompt),
+          }).run(prompt).catch((err: unknown) => {
+            if (err instanceof ProviderMismatchError) throw new AdvisorProviderMismatchError(err.message);
+            throw err;
+          }),
           audit: (e) => {
             void this._auditLogger.log({
               jobId: e.jobId,
