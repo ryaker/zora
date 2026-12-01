@@ -30,7 +30,7 @@ afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
 describe('file create', () => {
   it('dry run lists will-undo and changes nothing; apply deletes', async () => {
     const f = path.join(dir, 'a.txt'); await fs.writeFile(f, 'hi');
-    const es = [applied({ kind: 'file_create', path: f, sha256: sha256Hex('hi') }, 'r1', 1)];
+    const es = [applied({ kind: 'file_create', path: f, sha256: sha256Hex('hi') }, 'r1', 1), result('r1', true, 2)];
     const env = realUndoEnv(allow);
     expect((await undoJob(es, JOB, env, false))[0]!.status).toBe('will-undo');
     await expect(fs.access(f)).resolves.toBeUndefined();
@@ -41,8 +41,8 @@ describe('file create', () => {
     const a = path.join(dir, 'a.txt'); const b = path.join(dir, 'b.txt');
     await fs.writeFile(a, 'owner edited'); await fs.writeFile(b, 'b');
     const es = [
-      applied({ kind: 'file_create', path: a, sha256: sha256Hex('a') }, 'r1', 1),
-      applied({ kind: 'file_create', path: b, sha256: sha256Hex('b') }, 'r2', 2),
+      applied({ kind: 'file_create', path: a, sha256: sha256Hex('a') }, 'r1', 1), result('r1', true, 1),
+      applied({ kind: 'file_create', path: b, sha256: sha256Hex('b') }, 'r2', 2), result('r2', true, 2),
     ];
     const out = await undoJob(es, JOB, realUndoEnv(allow), true);
     expect(out.map(i => i.status)).toEqual(['undone', 'blocked']); // newest first
@@ -61,7 +61,7 @@ describe('file create', () => {
     const f = path.join(dir, 'a.txt'); await fs.writeFile(f, 'hi');
     let calls = 0;
     const env = realUndoEnv(async () => { calls++; return { allowed: false, reason: 'rm not allowed' }; });
-    const out = await undoJob([applied({ kind: 'file_create', path: f, sha256: sha256Hex('hi') }, 'r1', 1)], JOB, env, true);
+    const out = await undoJob([applied({ kind: 'file_create', path: f, sha256: sha256Hex('hi') }, 'r1', 1), result('r1', true, 2)], JOB, env, true);
     expect(out[0]).toMatchObject({ status: 'denied', reason: 'rm not allowed' });
     expect(calls).toBe(1);
     await expect(fs.access(f)).resolves.toBeUndefined();
@@ -73,14 +73,14 @@ describe('file move', () => {
     const from = path.join(dir, 'src.txt'); const to = path.join(dir, 'dst.txt');
     await fs.writeFile(to, 'x');
     const rec: Reversal = { kind: 'file_move', from, to, sha256: sha256Hex('x') };
-    const ok = await undoJob([applied(rec, 'r1', 1)], JOB, realUndoEnv(allow), true);
+    const ok = await undoJob([applied(rec, 'r1', 1), result('r1', true, 2)], JOB, realUndoEnv(allow), true);
     expect(ok[0]!.status).toBe('undone');
     expect(await fs.readFile(from, 'utf8')).toBe('x');
 
     await fs.writeFile(to, 'changed'); await fs.rm(from);
-    expect((await undoJob([applied(rec, 'r2', 1)], JOB, realUndoEnv(allow), true))[0]).toMatchObject({ status: 'blocked' });
+    expect((await undoJob([applied(rec, 'r2', 1), result('r2', true, 2)], JOB, realUndoEnv(allow), true))[0]).toMatchObject({ status: 'blocked' });
     await fs.writeFile(to, 'x'); await fs.writeFile(from, 'new owner');
-    const taken = await undoJob([applied(rec, 'r3', 1)], JOB, realUndoEnv(allow), true);
+    const taken = await undoJob([applied(rec, 'r3', 1), result('r3', true, 2)], JOB, realUndoEnv(allow), true);
     expect(taken[0]!.reason).toMatch(/taken again/);
     expect(await fs.readFile(from, 'utf8')).toBe('new owner');
   });
@@ -124,7 +124,7 @@ describe('git commit', () => {
     await commit('base', '0');
     git('checkout', '-q', '-b', 'side'); const off = await commit('side', 's'); git('checkout', '-q', 'main');
     const rec: Reversal = { kind: 'git_commit', repo: dir, baseHead: 'x' };
-    const out = await undoJob([applied(rec, 'r1', 1), result('r1', true, 2, off), applied(rec, 'r2', 3)], JOB, realUndoEnv(allow), false);
+    const out = await undoJob([applied(rec, 'r1', 1), result('r1', true, 2, off), applied(rec, 'r2', 3), result('r2', true, 4)], JOB, realUndoEnv(allow), false);
     expect(out.map(i => i.status)).toEqual(['not-reversible', 'blocked']);
   });
   it('a recorded sha equal to baseHead (a no-op commit) is blocked and never reverted', async () => {
@@ -242,6 +242,27 @@ describe('PolicyEngine records the reversal before the action and settles after 
   });
 });
 
+describe('grant entries carry the originating job id, not the boot session id (#344)', () => {
+  it('grant_applied and grant_result use the job id passed to createCanUseTool', async () => {
+    const engine = new PolicyEngine({
+      filesystem: { allowed_paths: [dir], denied_paths: [], resolve_symlinks: true, follow_symlinks: false },
+      shell: { mode: 'allowlist', allowed_commands: [], denied_commands: [], split_chained_commands: true, max_execution_time: '1m' },
+      actions: { reversible: [], irreversible: [], always_flag: ['write_file'] },
+      network: { allowed_domains: [], denied_domains: [], max_request_size: '10mb' },
+    } as ZoraPolicy);
+    const log = vi.fn(async () => ({}));
+    engine.setAuditLogger({ log } as never);
+    engine.startSession('session_boot');
+    const input = { file_path: path.join(dir, 'j.txt'), content: 'x' };
+    const g = () => [{ id: 'g', action: 'write_file' }];
+    const res = await engine.createCanUseTool(g, undefined, 'job_A')('Write', input, { signal: new AbortController().signal });
+    expect(res.behavior).toBe('allow');
+    await engine.settleReversal('Write', input, false);
+    const calls = log.mock.calls.map(c => c[0] as { jobId: string; eventType: string });
+    expect(calls.filter(c => c.eventType === 'grant_applied' || c.eventType === 'grant_result').map(c => c.jobId)).toEqual(['job_A', 'job_A']);
+  });
+});
+
 describe('settleReversal does not record a commit that did nothing (#310)', () => {
   it('nothing staged: git commit fails to move HEAD, so no commit sha is recorded', async () => {
     git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't'); git('config', 'commit.gpgsign', 'false');
@@ -267,5 +288,49 @@ describe('settleReversal does not record a commit that did nothing (#310)', () =
     const settle = log.mock.calls.map(c => c[0] as { eventType: string; parameters: Record<string, unknown> }).find(e => e.eventType === 'grant_result');
     expect(settle).toBeDefined();
     expect(settle!.parameters['commit']).toBeUndefined();
+  });
+});
+
+describe('round 2 (#344)', () => {
+  it('a missing grant_result is blocked as "outcome not recorded", never undone', async () => {
+    const f = path.join(dir, 'a.txt'); await fs.writeFile(f, 'hi');
+    const out = await undoJob([applied({ kind: 'file_create', path: f, sha256: sha256Hex('hi') }, 'r1', 1)], JOB, realUndoEnv(allow), true);
+    expect(out[0]).toMatchObject({ status: 'blocked', reason: 'outcome not recorded' });
+    await expect(fs.access(f)).resolves.toBeUndefined();
+  });
+  it('one item throwing does not stop the rest', async () => {
+    const a = path.join(dir, 'a.txt'); const b = path.join(dir, 'b.txt');
+    await fs.writeFile(a, 'a'); await fs.writeFile(b, 'b');
+    const env = { ...realUndoEnv(allow), hashFile: async (p: string) => { if (p === b) throw new Error('EACCES'); return sha256Hex('a'); } };
+    const es = [
+      applied({ kind: 'file_create', path: a, sha256: sha256Hex('a') }, 'r1', 1), result('r1', true, 1),
+      applied({ kind: 'file_create', path: b, sha256: sha256Hex('b') }, 'r2', 2), result('r2', true, 2),
+    ];
+    const out = await undoJob(es, JOB, env, true);
+    expect(out.map(i => i.status)).toEqual(['failed', 'undone']);
+  });
+  it('only the requested job is undone', async () => {
+    const a = path.join(dir, 'a.txt'); const b = path.join(dir, 'b.txt');
+    await fs.writeFile(a, 'a'); await fs.writeFile(b, 'b');
+    const other = (e: AuditEntry): AuditEntry => ({ ...e, jobId: 'job-2' });
+    const es = [
+      applied({ kind: 'file_create', path: a, sha256: sha256Hex('a') }, 'r1', 1), result('r1', true, 1),
+      other(applied({ kind: 'file_create', path: b, sha256: sha256Hex('b') }, 'r2', 2)), other(result('r2', true, 2)),
+    ];
+    const out = await undoJob(es, JOB, realUndoEnv(allow), true);
+    expect(out).toHaveLength(1);
+    await expect(fs.access(a)).rejects.toThrow();
+    await expect(fs.access(b)).resolves.toBeUndefined();
+  });
+  it('a revert already in progress is left untouched, never aborted', async () => {
+    git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't'); git('config', 'commit.gpgsign', 'false');
+    const c = async (body: string) => { await fs.writeFile(path.join(dir, 'f'), body); git('add', '-A'); git('commit', '-qm', body); return git('rev-parse', 'HEAD'); };
+    const v1 = await c('v1'); const v2 = await c('v2'); await c('v3');
+    try { git('revert', '--no-edit', v2); } catch { /* conflicts, leaving REVERT_HEAD: the owner's revert */ }
+    await expect(fs.access(path.join(dir, '.git', 'REVERT_HEAD'))).resolves.toBeUndefined();
+    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead: v1 }, 'r1', 1), result('r1', true, 2, v2)], JOB, realUndoEnv(allow), true);
+    expect(out[0]!.status).toBe('skipped');
+    expect(out[0]!.reason).toMatch(/in progress/);
+    await expect(fs.access(path.join(dir, '.git', 'REVERT_HEAD'))).resolves.toBeUndefined();
   });
 });

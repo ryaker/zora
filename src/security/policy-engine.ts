@@ -122,7 +122,7 @@ export class PolicyEngine {
   private _intentCapsuleManager?: IntentCapsuleManager;
   private _auditLogger?: AuditLogger;
   /** #310: reversals recorded before a call ran, waiting for its outcome. */
-  private readonly _pendingReversals = new Map<string, { reversalId: string; kind: string; repo?: string; baseHead?: string }>();
+  private readonly _pendingReversals = new Map<string, { reversalId: string; jobId: string; kind: string; repo?: string; baseHead?: string }>();
   /** #325: see setHaltCheck(). */
   private _haltCheck?: () => string | null;
 
@@ -425,6 +425,8 @@ export class PolicyEngine {
     toolName: string,
     detail: string,
     input: Record<string, unknown> = {},
+    /** The originating job's id (not the shared boot session id), so `job undo <job>` finds these entries. */
+    jobId: string = this._sessionId ?? 'unknown',
   ): Promise<boolean> {
     if (!this._auditLogger) return true;
     try {
@@ -432,7 +434,7 @@ export class PolicyEngine {
       // same entry that records the skipped prompt. buildReversal never throws.
       const reversal = { ...(await buildReversal(action, toolName, input, realReversalEnv())), reversalId: randomUUID() };
       await this._auditLogger.log({
-        jobId: this._sessionId ?? 'unknown',
+        jobId,
         eventType: 'grant_applied',
         timestamp: new Date().toISOString(),
         provider: 'policy-engine',
@@ -442,6 +444,7 @@ export class PolicyEngine {
       });
       this._pendingReversals.set(reversalKey(toolName, input), {
         reversalId: reversal.reversalId,
+        jobId,
         kind: reversal.kind,
         ...(reversal.kind === 'git_commit' ? { repo: reversal.repo, baseHead: reversal.baseHead } : {}),
       });
@@ -458,6 +461,9 @@ export class PolicyEngine {
    * item; for a commit it also records the sha this job made, so undo never
    * reverts a commit it did not record. No-op when the call had no reversal.
    */
+  // Keyed on tool+args only: two identical calls in flight overwrite each other, so the first gets no
+  // grant_result. That fails safe: undo treats a missing outcome as blocked ("outcome not recorded") and never
+  // reverts a commit with no recorded sha. Do not "fix" this in a way that weakens those checks.
   async settleReversal(toolName: string, input: Record<string, unknown>, failed: boolean): Promise<void> {
     const key = reversalKey(toolName, input);
     const pending = this._pendingReversals.get(key);
@@ -471,7 +477,7 @@ export class PolicyEngine {
         if (head && await ownCommit(gitOut, pending.repo, pending.baseHead, head)) commit = head;
       }
       await this._auditLogger.log({
-        jobId: this._sessionId ?? 'unknown',
+        jobId: pending.jobId,
         eventType: 'grant_result',
         timestamp: new Date().toISOString(),
         provider: 'policy-engine',
@@ -707,6 +713,8 @@ export class PolicyEngine {
     getGrants?: () => readonly ActionGrant[] | undefined,
     /** #308: adds a grant to the calling job (trusted; invoked only from an approver's allow-rule reply). */
     addGrant?: (grant: ActionGrant) => void,
+    /** #310: the calling job's id, recorded on grant entries. Never read from tool input. */
+    jobId?: string,
   ): (
     toolName: string,
     input: Record<string, unknown>,
@@ -840,7 +848,7 @@ export class PolicyEngine {
           // Skipping the prompt without a durable record would make a grant invisible,
           // so when an audit logger is wired and the write fails we fall back to the
           // normal approval path instead of running unrecorded.
-          const recorded = await this._recordGrantUse(grant.id, action, toolName, detail, input);
+          const recorded = await this._recordGrantUse(grant.id, action, toolName, detail, input, jobId);
           if (!recorded) grant = null;
         }
         if (grant) {

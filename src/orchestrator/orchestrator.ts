@@ -2769,6 +2769,7 @@ export class Orchestrator {
         const tok = this._activeTokens.get(jobId);
         if (tok) tok.grants = [...(tok.grants ?? []), grant];
       },
+      jobId,
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
       // #325: the kill switch is checked before anything else, on every call.
