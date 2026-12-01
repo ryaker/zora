@@ -69,18 +69,20 @@ interface Recorded {
   entry: AuditEntry;
   reversal: Reversal;
   reversalId: string;
+  /** Position in the audit log (append order); breaks timestamp ties (#345). */
+  seq: number;
 }
 
 function recorded(entries: AuditEntry[], jobId: string): { items: Recorded[]; results: Map<string, { applied: boolean; commit?: string }> } {
   const items: Recorded[] = [];
   const results = new Map<string, { applied: boolean; commit?: string }>();
-  for (const e of entries) {
+  for (const [seq, e] of entries.entries()) {
     if (e.jobId !== jobId) continue;
     const p = e.parameters as Record<string, unknown>;
     if (e.eventType === 'grant_applied') {
       const r = p['reversal'] as (Reversal & { reversalId?: string }) | undefined;
       if (r && typeof r === 'object' && typeof r.kind === 'string' && typeof r.reversalId === 'string') {
-        items.push({ entry: e, reversal: r, reversalId: r.reversalId });
+        items.push({ entry: e, reversal: r, reversalId: r.reversalId, seq });
       }
     } else if (e.eventType === 'grant_result') {
       const id = p['reversalId'];
@@ -90,8 +92,8 @@ function recorded(entries: AuditEntry[], jobId: string): { items: Recorded[]; re
       }
     }
   }
-  // Newest first. Entries are appended in order; timestamp is the tiebreak-free key.
-  items.sort((a, b) => b.entry.timestamp.localeCompare(a.entry.timestamp));
+  // Newest first. Two entries can share a millisecond, so append order (#345) breaks ties: a->b then b->c must undo c->b first.
+  items.sort((a, b) => b.entry.timestamp.localeCompare(a.entry.timestamp) || b.seq - a.seq);
   return { items, results };
 }
 
