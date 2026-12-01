@@ -29,6 +29,12 @@ export const advisorJobContext = new AsyncLocalStorage<string>();
 export const ADVISOR_EXHAUSTED_MESSAGE = 'advisor budget exhausted; decide yourself';
 export const ADVISOR_UNAVAILABLE_MESSAGE = 'advisor unavailable; proceed without advice';
 /** After a failed call, skip the advisor this long (no retry storms). */
+/**
+ * #341: thrown by `ask` when the advisor call would have been answered by a
+ * provider other than the configured advisor. Soft-fails like any advisor
+ * error, but costs nothing: no cap use, no cooldown (nothing was sent).
+ */
+export class AdvisorProviderMismatchError extends Error {}
 export const ADVISOR_COOLDOWN_MS = 10 * 60 * 1000;
 
 export interface AdvisorToolDeps {
@@ -93,6 +99,10 @@ export function createAdvisorTool(deps: AdvisorToolDeps): CustomToolDefinition {
       }
       taskCounts.set(jobId, used + 1);
       dayCount += 1;
+      const refund = (): void => {
+        if (taskCounts.get(jobId) === used + 1) taskCounts.set(jobId, used);
+        if (dayCount > 0) dayCount -= 1;
+      };
 
       const prompt = [
         `Question: ${question}`,
@@ -104,6 +114,11 @@ export function createAdvisorTool(deps: AdvisorToolDeps): CustomToolDefinition {
       try {
         advice = await deps.ask(prompt, model);
       } catch (err) {
+        if (err instanceof AdvisorProviderMismatchError) {
+          refund();
+          await deps.audit?.({ jobId, model, promptChars: 0, outputChars: 0, outcome: 'provider_mismatch' });
+          return { advice: ADVISOR_UNAVAILABLE_MESSAGE, unavailable: true };
+        }
         await deps.audit?.({ jobId, model, promptChars: prompt.length, outputChars: 0, outcome: 'error' });
         unavailableUntil = now().getTime() + ADVISOR_COOLDOWN_MS;
         // Not an error result: the task goes on without advice.

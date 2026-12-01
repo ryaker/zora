@@ -27,6 +27,14 @@ export interface PromptRunner {
   run(prompt: string): Promise<string>;
 }
 
+/** #341: the router picked a provider other than the one this call requires. */
+export class ProviderMismatchError extends Error {
+  constructor(readonly required: string, readonly selected: string) {
+    super(`required provider "${required}" but router selected "${selected}"`);
+    this.name = 'ProviderMismatchError';
+  }
+}
+
 export interface ProviderPromptRunnerOptions {
   selectProvider: (task: TaskContext) => Promise<LLMProvider>;
   /**
@@ -36,6 +44,12 @@ export interface ProviderPromptRunnerOptions {
   fallbackProviders?: () => LLMProvider[];
   /** Provider name to prefer (Router `modelPreference`), e.g. agent.heartbeat_provider. */
   modelPreference?: string;
+  /**
+   * #341: run ONLY on this provider (by name). If the router picks another
+   * (preferred one unavailable), throw ProviderMismatchError before any call
+   * and never fall back, so the answer cannot come from a different model.
+   */
+  requireProvider?: string;
   /** #261: model id for claude-sdk (advisor). */
   modelOverride?: string;
   systemPrompt: string;
@@ -79,8 +93,11 @@ export class ProviderPromptRunner implements PromptRunner {
     };
 
     const first = await o.selectProvider(task);
+    if (o.requireProvider !== undefined && first.name !== o.requireProvider) {
+      throw new ProviderMismatchError(o.requireProvider, first.name);
+    }
     const candidates = [first];
-    for (const p of [...(o.fallbackProviders?.() ?? [])].sort((a, b) => a.rank - b.rank)) {
+    for (const p of [...(o.requireProvider !== undefined ? [] : o.fallbackProviders?.() ?? [])].sort((a, b) => a.rank - b.rank)) {
       if (!candidates.includes(p)) candidates.push(p);
     }
 
