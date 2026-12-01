@@ -127,9 +127,7 @@ export function createBrowserTools(session: BrowserSession): CustomToolDefinitio
     },
     {
       name: 'browser_screenshot',
-      // #338: Read on the returned path shows the image to the model (the SDK's
-      // Read and Ollama's local Read both do), so Zora can look, not only save.
-      description: 'Save a screenshot of the current page to a PNG file and return its path, e.g. to show Rich what Zora sees. If you have the Read tool, Read the returned path to look at it yourself.',
+      description: 'Save a screenshot of the current page to a PNG file and return its path, e.g. to show Rich what Zora sees.',
       input_schema: { type: 'object', properties: {} },
       handler: async () => session.screenshot(),
     },
