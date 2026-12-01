@@ -38,6 +38,7 @@ import { registerSubagentCommands } from './subagent-commands.js';
 import { registerHookCommands } from './hook-commands.js';
 import { registerInitCommand } from './init-command.js';
 import { registerSecretCommands } from './secret-commands.js';
+import { registerRoutineCommands } from './routine-commands.js';
 import { registerSecurityCommands } from './security-commands.js';
 import { registerBrowserCommands } from './browser-commands.js';
 import { runDoctorChecks } from './doctor.js';
@@ -604,6 +605,7 @@ registerSubagentCommands(program);
 registerHookCommands(program, configDir);
 registerInitCommand(program);
 registerSecretCommands(program);
+registerRoutineCommands(program);
 registerSecurityCommands(program);
 registerBrowserCommands(program, configDir);
 
