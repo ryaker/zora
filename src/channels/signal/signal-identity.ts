@@ -8,7 +8,23 @@
  *   msg.envelope.sourceName  → displayName
  */
 
+import os from "node:os";
+import path from "node:path";
 import { ChannelIdentity, ChannelMessage } from "../../types/channel.js";
+import { collectImages, loadImageFile, looksLikeImageAttachment } from "../../utils/image-input.js";
+
+/**
+ * #338: where signal-cli saves downloaded attachments (it downloads them by
+ * default; Zora never passes --ignore-attachments). Same path on macOS and
+ * Linux: signal-cli uses the XDG data dir on both.
+ */
+export function defaultSignalAttachmentsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env["XDG_DATA_HOME"] || path.join(os.homedir(), ".local", "share");
+  return path.join(base, "signal-cli", "attachments");
+}
+
+/** An attachment id names a file in that directory; nothing else. */
+const SAFE_ATTACHMENT_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
 
 // E.164 pattern: +[country code][number], 7-15 digits total
 const E164_PATTERN = /^\+[1-9]\d{6,14}$/;
@@ -111,7 +127,7 @@ export interface SignalEvent {
     dataMessage?: {
       message?: string;
       groupInfo?: { groupId?: string };
-      attachments?: Array<{ id?: string; filename?: string }>;
+      attachments?: Array<{ id?: string; filename?: string; contentType?: string }>;
     };
   };
 }
@@ -120,7 +136,10 @@ export interface SignalEvent {
  * Maps a full signal-sdk message event to a ChannelMessage.
  * Throws if message exceeds DoS length limit.
  */
-export function signalEventToChannelMessage(event: SignalEvent): ChannelMessage {
+export function signalEventToChannelMessage(
+  event: SignalEvent,
+  attachmentsDir: string = defaultSignalAttachmentsDir(),
+): ChannelMessage {
   const { envelope } = event;
   const identity = envelopeToChannelIdentity(envelope);
   const { channelId, channelType } = extractChannelId(envelope);
@@ -138,6 +157,23 @@ export function signalEventToChannelMessage(event: SignalEvent): ChannelMessage 
     .map(a => a.filename ?? a.id ?? "unknown")
     .filter(Boolean);
 
+  // #338: image attachments become a fetchImages the ChannelManager calls only
+  // for senders whose words reach Zora. The id must be a plain file name, so a
+  // crafted envelope can't point the read outside signal-cli's directory.
+  const imageAttachments = (envelope.dataMessage?.attachments ?? [])
+    .filter(a => looksLikeImageAttachment(a.contentType, a.filename));
+  const fetchImages = imageAttachments.length > 0
+    ? () => collectImages(imageAttachments.map(a => ({
+        name: a.filename ?? "image",
+        load: async () => {
+          if (!a.id || !SAFE_ATTACHMENT_ID.test(a.id) || a.id.includes("..")) {
+            return { skipped: `${a.filename ?? "image"}: attachment was not saved by signal-cli` };
+          }
+          return loadImageFile(path.join(attachmentsDir, a.id), a.filename ?? "image");
+        },
+      })))
+    : undefined;
+
   // Capture a single timestamp to avoid id/timestamp skew when envelope.timestamp is absent
   const ts = envelope.timestamp ?? Date.now();
 
@@ -149,5 +185,6 @@ export function signalEventToChannelMessage(event: SignalEvent): ChannelMessage 
     content,
     timestamp: new Date(ts),
     attachments: attachments.length > 0 ? attachments : undefined,
+    ...(fetchImages ? { fetchImages } : {}),
   };
 }

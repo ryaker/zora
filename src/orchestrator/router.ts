@@ -111,6 +111,14 @@ export class Router {
       throw new Error(`No available provider found with capabilities: ${requiredCaps.join(', ')}`);
     }
 
+    // #338: a task that carries images goes to a provider that can show them
+    // to its model. Soft, like the cost ceiling: if none can, the task still
+    // runs and the provider tells the model what it could not see.
+    if (task.images?.length) {
+      const seeing = await this._filterCanSeeImages(candidates);
+      if (seeing.length > 0) candidates = seeing;
+    }
+
     // 5. Sort based on routing mode
     switch (this._mode) {
       case 'optimize_cost':
@@ -236,6 +244,18 @@ export class Router {
       }
     }
     return capable;
+  }
+
+  private async _filterCanSeeImages(providers: LLMProvider[]): Promise<LLMProvider[]> {
+    const out: LLMProvider[] = [];
+    for (const p of providers) {
+      try {
+        if (p.canSeeImages && (await p.canSeeImages())) out.push(p);
+      } catch {
+        // A failed check counts as "can't see"; routing must not fail on it.
+      }
+    }
+    return out;
   }
 
   private _sortByRank(providers: LLMProvider[]): LLMProvider[] {

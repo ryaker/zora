@@ -26,6 +26,7 @@ import type {
   CostTier,
   ProviderConfig,
   ZoraPolicy,
+  ImageInput,
 } from '../types.js';
 import {
   isTextEvent, isToolCallEvent, isToolResultEvent, isSteeringEvent,
@@ -147,11 +148,37 @@ export interface SDKQuery extends AsyncGenerator<SDKMessage, void> {
 }
 
 /**
+ * #338: the one user message Zora streams in when a task carries images. The
+ * SDK's SDKUserMessage, narrowed to what Zora sets.
+ */
+export interface SDKUserMessageInput {
+  type: 'user';
+  message: { role: 'user'; content: Array<Record<string, unknown>> };
+  parent_tool_use_id: null;
+}
+
+/**
+ * #338: the task prompt as one user message with the images before the text
+ * (the order Anthropic recommends). The SDK closes its input once this
+ * iterable ends, so the run finishes exactly as it does with a string prompt.
+ */
+export function promptWithImages(text: string, images: ImageInput[]): AsyncIterable<SDKUserMessageInput> {
+  const content: Array<Record<string, unknown>> = [
+    ...images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } })),
+    { type: 'text', text },
+  ];
+  return (async function* () {
+    yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null };
+  })();
+}
+
+/**
  * The injectable query function type.
  * Matches the SDK's `query({ prompt, options })` signature.
  */
 export type QueryFn = (params: {
-  prompt: string;
+  /** #338: a single streamed user message when the task carries images. */
+  prompt: string | AsyncIterable<SDKUserMessageInput>;
   options?: Record<string, unknown>;
 }) => SDKQuery;
 
@@ -313,6 +340,11 @@ export class ClaudeProvider implements LLMProvider {
 
   // ─── LLMProvider interface ──────────────────────────────────────
 
+  /** #338: every Claude model Zora runs takes image input. */
+  async canSeeImages(): Promise<boolean> {
+    return true;
+  }
+
   async isAvailable(): Promise<boolean> {
     // Claude is available if:
     // 1. Provider is enabled in config
@@ -462,7 +494,9 @@ export class ClaudeProvider implements LLMProvider {
     }
 
     // Build the prompt from task context
-    const prompt = this._buildPrompt(task);
+    // #338: with images, the same text goes as one streamed user message.
+    const textPrompt = this._buildPrompt(task);
+    const prompt = task.images?.length ? promptWithImages(textPrompt, task.images) : textPrompt;
 
     // TYPE-11: Track turn count and tool timing for lifecycle events
     let turnCount = 0;

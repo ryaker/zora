@@ -28,6 +28,11 @@
  * #329: a reply can carry a card (`sendCard`), rendered to Block Kit from
  * Zora's small card catalog; see src/channels/cards/.
  *
+ * #338: images uploaded with a message (screenshots, photos) are passed on as
+ * `fetchImages`, fetched only if the ChannelManager decides the sender's words
+ * reach Zora. Downloading needs the bot token with the `files:read` scope; the
+ * token is sent only to Slack's own file hosts.
+ *
  * Credentials (bot token xoxb-…, app token xapp-…) are never read here; the
  * caller passes them in. Under OneCLI they are placeholders and the gateway
  * injects the real tokens; if HTTPS_PROXY is set the SDK clients route through
@@ -44,6 +49,14 @@ import type { ApprovalPrompt } from '../../core/approval-queue.js';
 import type { ReplyCard } from '../cards/card-schema.js';
 import { renderCardForSlack, escapeSlack, CARD_CHOICE_ACTION, CARD_CHOICE_BLOCK } from '../cards/render-slack.js';
 import { createLogger } from '../../utils/logger.js';
+import https from 'node:https';
+import {
+  collectImages,
+  imageFromBuffer,
+  looksLikeImageAttachment,
+  MAX_IMAGE_BYTES,
+  type ImageLoadResult,
+} from '../../utils/image-input.js';
 
 const log = createLogger('slack-adapter');
 
@@ -72,6 +85,47 @@ export interface SlackWeb {
 export interface SlackAdapterOptions {
   socket?: SlackSocket;
   web?: SlackWeb;
+  /** #338: fetch a Slack file URL with the bot token. Injected by tests. */
+  downloadFile?: (url: string) => Promise<Buffer>;
+}
+
+/** #338: the fields of a Slack file object Zora reads. */
+interface SlackFile {
+  id?: string;
+  name?: string;
+  mimetype?: string;
+  size?: number;
+  url_private?: string;
+  url_private_download?: string;
+  thumb_1024?: string;
+  thumb_720?: string;
+  thumb_480?: string;
+}
+
+/** Formats a model can take as they are; anything else is fetched as Slack's JPEG/PNG thumbnail. */
+const DIRECT_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+/**
+ * #338: Slack file hosts. The bot token goes only to these, so a file URL in
+ * an event (or a redirect) can't carry it anywhere else.
+ */
+export function isSlackFileUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    return /(^|\.)slack\.com$/.test(u.hostname) || /(^|\.)slack-edge\.com$/.test(u.hostname) || /(^|\.)slack-files\.com$/.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Which URL to fetch for a file: the original when a model can take it, else a thumbnail. */
+export function slackImageUrl(file: SlackFile): string | undefined {
+  const mime = (file.mimetype ?? '').toLowerCase();
+  const original = file.url_private_download ?? file.url_private;
+  const fits = typeof file.size !== 'number' || file.size <= MAX_IMAGE_BYTES;
+  if (DIRECT_IMAGE_TYPES.has(mime) && fits && original) return original;
+  return file.thumb_1024 ?? file.thumb_720 ?? file.thumb_480 ?? original;
 }
 
 /** Slack caps message text around 40k chars; chunk well below to stay readable. */
@@ -116,6 +170,7 @@ export class SlackAdapter implements IChannelAdapter {
   private readonly _outcomes = new Map<string, string>();
   /** #329: cards whose choice buttons have been pressed (first press wins). */
   private readonly _answeredCards = new Set<string>();
+  private readonly _download: (url: string) => Promise<Buffer>;
 
   constructor(botToken: string, appToken: string, options: SlackAdapterOptions = {}) {
     const agent = slackProxyAgent();
@@ -127,6 +182,7 @@ export class SlackAdapter implements IChannelAdapter {
       }) as unknown as SlackSocket);
     this._web =
       options.web ?? (new WebClient(botToken, agent ? { agent } : {}) as unknown as SlackWeb);
+    this._download = options.downloadFile ?? ((url) => downloadSlackFile(url, botToken, agent));
   }
 
   async start(): Promise<void> {
@@ -401,8 +457,79 @@ export class SlackAdapter implements IChannelAdapter {
       channelType: isDM ? 'direct' : 'group',
       content: text,
       timestamp: new Date(Number(event.ts) * 1000),
+      ...this._imageFetcher(event.files),
     };
   }
+
+  /**
+   * #338: a `fetchImages` for the message's image uploads, or nothing. Nothing
+   * is downloaded here; the ChannelManager calls it after the policy gate.
+   */
+  private _imageFetcher(files: unknown): { fetchImages?: () => Promise<ImageLoadResult> } {
+    if (!Array.isArray(files)) return {};
+    const images = (files as SlackFile[]).filter((f) => f && looksLikeImageAttachment(f.mimetype, f.name));
+    if (images.length === 0) return {};
+    return {
+      fetchImages: () => collectImages(images.map((f) => ({
+        name: f.name ?? 'image',
+        load: async () => {
+          const url = slackImageUrl(f);
+          if (!url || !isSlackFileUrl(url)) return { skipped: `${f.name ?? 'image'}: no downloadable copy from Slack` };
+          return imageFromBuffer(await this._download(url), f.name);
+        },
+      }))),
+    };
+  }
+}
+
+/**
+ * #338: GET a Slack file with the bot token. Under OneCLI the token is a
+ * placeholder the gateway swaps, so the request goes through the same proxy
+ * agent as the Slack API calls. Redirects are followed only to Slack hosts,
+ * and the body is capped just above the image limit.
+ */
+export function downloadSlackFile(url: string, botToken: string, agent?: Agent, redirects = 3): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    if (!isSlackFileUrl(url)) {
+      reject(new Error('not a Slack file URL'));
+      return;
+    }
+    const req = https.get(url, { headers: { Authorization: `Bearer ${botToken}` }, ...(agent ? { agent } : {}), timeout: 30_000 }, (res) => {
+      const status = res.statusCode ?? 0;
+      if (status >= 300 && status < 400 && res.headers.location) {
+        res.resume();
+        if (redirects <= 0) { reject(new Error('too many redirects')); return; }
+        const next = new URL(res.headers.location, url).toString();
+        downloadSlackFile(next, botToken, agent, redirects - 1).then(resolve, reject);
+        return;
+      }
+      if (status !== 200) {
+        res.resume();
+        reject(new Error(status === 403 || status === 401 ? `Slack refused the download (HTTP ${status}); the app needs the files:read scope` : `HTTP ${status}`));
+        return;
+      }
+      // Without files:read Slack answers 200 with its sign-in page, not a 403.
+      if (/text\/html/i.test(String(res.headers['content-type'] ?? ''))) {
+        res.resume();
+        reject(new Error('Slack sent a sign-in page instead of the file; the app needs the files:read scope'));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_IMAGE_BYTES + 1) {
+          req.destroy(new Error('file too large'));
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on('end', () => resolve(Buffer.concat(chunks)));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('download timed out')));
+    req.on('error', reject);
+  });
 }
 
 /** Add to a bounded set, evicting the oldest entry past the limit. */

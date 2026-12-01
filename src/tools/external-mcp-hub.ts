@@ -15,7 +15,8 @@
  *     exactly how the SDK path names them, so PreToolUse hooks, canUseTool, the
  *     irreversibility scorer's `acts_as` check and channel allowlists see the
  *     same string on both providers;
- *   - calls a tool and flattens its result to text for the model.
+ *   - calls a tool and flattens its result to text for the model, keeping
+ *     any images beside the text (#338) for a model that can see them.
  *
  * What it deliberately does not do: authorise anything. Every call it executes
  * has already passed `authorizeToolCall()` in the provider (the same chain the
@@ -34,6 +35,8 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { McpServerEntry } from '../types.js';
 import { createLogger } from '../utils/logger.js';
+import { imageFromBuffer, MAX_IMAGES_PER_MESSAGE, type ToolOutput } from '../utils/image-input.js';
+import type { ImageInput } from '../types.js';
 
 const log = createLogger('external-mcp-hub');
 
@@ -124,7 +127,7 @@ export class ExternalMcpHub {
   }
 
   /** Call one tool and return its result as text for the model. Throws on tool error. */
-  async callTool(tool: ExternalMcpTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+  async callTool(tool: ExternalMcpTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutput> {
     const conn = this._connections.get(tool.server);
     if (!conn) throw new Error(`MCP server '${tool.server}' is not connected`);
     let result: unknown;
@@ -140,9 +143,9 @@ export class ExternalMcpHub {
       if (!isToolLevelError(err)) this._drop(tool.server);
       throw err;
     }
-    const { text, isError } = flattenToolResult(result);
+    const { text, isError, images } = flattenToolResult(result);
     if (isError) throw new Error(text || `Tool '${tool.name}' reported an error`);
-    return text;
+    return images.length ? { text, images } : text;
   }
 
   /** Close every connection (daemon shutdown). */
@@ -216,21 +219,38 @@ async function listAllTools(client: McpClientLike, server: string): Promise<Exte
 }
 
 /** MCP tool results are content blocks; the model gets their text. */
-export function flattenToolResult(result: unknown): { text: string; isError: boolean } {
+export function flattenToolResult(result: unknown): { text: string; isError: boolean; images: ImageInput[] } {
   const r = (result ?? {}) as { content?: unknown; isError?: boolean; structuredContent?: unknown; toolResult?: unknown };
   const parts: string[] = [];
+  const images: ImageInput[] = [];
+  // #338: an image block (a screenshot, a photo from Drive) is kept for a
+  // model that can see; the text keeps a marker so the order still reads.
+  const keepImage = (base64: unknown, label: string): void => {
+    if (typeof base64 !== 'string') { parts.push(`[${label} omitted]`); return; }
+    if (images.length >= MAX_IMAGES_PER_MESSAGE) { parts.push(`[${label} omitted: only ${MAX_IMAGES_PER_MESSAGE} images per result]`); return; }
+    const loaded = imageFromBuffer(Buffer.from(base64, 'base64'), label);
+    if ('image' in loaded) {
+      images.push(loaded.image);
+      parts.push(`[image ${images.length} attached]`);
+    } else {
+      parts.push(`[${loaded.skipped}]`);
+    }
+  };
   if (Array.isArray(r.content)) {
     for (const block of r.content as Array<Record<string, unknown>>) {
       if (block['type'] === 'text' && typeof block['text'] === 'string') {
         parts.push(block['text']);
+      } else if (block['type'] === 'image') {
+        keepImage(block['data'], 'image');
       } else if (block['type'] === 'resource') {
         const res = block['resource'] as Record<string, unknown> | undefined;
         if (res && typeof res['text'] === 'string') parts.push(res['text']);
+        else if (res && typeof res['blob'] === 'string' && typeof res['mimeType'] === 'string' && res['mimeType'].startsWith('image/')) keepImage(res['blob'], typeof res['uri'] === 'string' ? res['uri'] : 'image');
         else if (res && typeof res['uri'] === 'string') parts.push(`[resource ${res['uri']}]`);
       } else if (block['type'] === 'resource_link' && typeof block['uri'] === 'string') {
         parts.push(`[resource ${block['uri']}]`);
       } else if (typeof block['type'] === 'string') {
-        // Images/audio are not sent to a text model; say they were there.
+        // Audio and other kinds are not sent to the model; say they were there.
         parts.push(`[${block['type']} content omitted]`);
       }
     }
@@ -241,7 +261,7 @@ export function flattenToolResult(result: unknown): { text: string; isError: boo
   if (text.length > MAX_RESULT_CHARS) {
     text = `${text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`;
   }
-  return { text, isError: r.isError === true };
+  return { text, isError: r.isError === true, images };
 }
 
 function isToolLevelError(err: unknown): boolean {

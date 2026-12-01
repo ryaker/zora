@@ -90,7 +90,7 @@ import { sanitizeInput, sanitizeToolOutput } from '../security/prompt-defense.js
 import { ApprovalQueue, approvalConfigFrom } from '../core/approval-queue.js';
 import { createCapabilityToken, enforceCapability } from '../security/capability-tokens.js';
 import type { ActionGrant } from '../security/action-grants.js';
-import type { WorkerCapabilityToken } from '../types.js';
+import type { WorkerCapabilityToken, ImageInput } from '../types.js';
 import { IntegrityGuardian } from '../security/integrity-guardian.js';
 import { SecretsManager } from '../security/secrets-manager.js';
 import { createLogger, initLogger } from '../utils/logger.js';
@@ -173,6 +173,11 @@ export interface SubmitTaskOptions {
    * whose card is handed here, for the channel to send with this task's reply.
    */
   onReplyCard?: (card: ReplyCard) => void;
+  /**
+   * #338: images that come with the task (e.g. a screenshot sent on Slack).
+   * Untrusted data; the provider shows them to the model beside the prompt.
+   */
+  images?: ImageInput[];
   /**
    * #325: task origin for memory provenance, set only by internal submitters.
    * Subagent and workflow tools are built once at boot and cannot see which
@@ -1512,6 +1517,7 @@ export class Orchestrator {
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
       canUseTool: this._buildTokenAwareCanUseTool(jobId, origin),
       sdkHooks: hookBridge.hooks,
+      ...(options.images?.length ? { images: options.images } : {}),
     };
 
     // Channel capability enforcement (INVARIANT-1, INVARIANT-2)

@@ -365,6 +365,12 @@ export interface TaskContext {
    * so a fallback to Claude keeps the empty surface.
    */
   disableTools?: boolean;
+  /**
+   * #338: images that come with the task (a photo or screenshot the person
+   * sent). Untrusted data, like the message text. Providers that can see pass
+   * them to the model; see src/utils/image-input.ts for how they are loaded.
+   */
+  images?: ImageInput[];
 }
 
 // ─── LLM Provider Interface ─────────────────────────────────────────
@@ -392,6 +398,25 @@ export interface LLMProvider {
   getUsage(): ProviderUsage;
   execute(task: TaskContext): AsyncGenerator<AgentEvent>;
   abort(jobId: string): Promise<void>;
+  /**
+   * #338: whether this provider can show images to its model. The router
+   * prefers a provider that can when a task carries images. Absent = no.
+   */
+  canSeeImages?(): Promise<boolean>;
+}
+
+// ─── Images (#338) ──────────────────────────────────────────────────
+
+/** The image formats both Claude and Ollama's vision models accept. */
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+export interface ImageInput {
+  /** Decided from the file's magic bytes, never from what the sender claimed. */
+  mediaType: ImageMediaType;
+  /** Base64, no data: prefix. */
+  data: string;
+  /** Display name (e.g. the uploaded filename). Sender-controlled text. */
+  name?: string;
 }
 
 // ─── Handoff Bundle ──────────────────────────────────────────────────
@@ -503,6 +528,12 @@ export interface ProviderConfig {
   cli_path?: string;
   api_key_env?: string;
   endpoint?: string;
+  /**
+   * #338 (ollama): model to use for a task that carries images when `model`
+   * itself can't see them. Unset = the router prefers another provider that
+   * can see (e.g. Claude) for those tasks.
+   */
+  vision_model?: string;
 }
 
 /** TYPE-04: Typed provider config discriminated union */
