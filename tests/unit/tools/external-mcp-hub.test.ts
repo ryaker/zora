@@ -113,8 +113,10 @@ describe('ExternalMcpHub', () => {
 
 describe('flattenToolResult', () => {
   it('joins text blocks and notes non-text ones', () => {
+    // #338: an image that isn't one (here, bytes that decode to nothing) is
+    // noted with the reason; real images are kept (tests/unit/images-338.test.ts).
     expect(flattenToolResult({ content: [{ type: 'text', text: 'a' }, { type: 'image', data: 'x' }, { type: 'text', text: 'b' }] }))
-      .toEqual({ text: 'a\n[image content omitted]\nb', isError: false });
+      .toEqual({ text: 'a\n[image: empty file]\nb', isError: false, images: [] });
   });
 
   it('falls back to structuredContent', () => {

@@ -13,6 +13,7 @@ import { ChannelIdentity, ChannelMessage } from '../../types/channel.js';
 import { IChannelAdapter, SendOptions } from '../channel-adapter.js';
 import { createLogger } from '../../utils/logger.js';
 import { createMemoryState } from './memory-state-adapter.js';
+import { collectImages, imageFromBuffer, looksLikeImageAttachment, type ImageLoadResult } from '../../utils/image-input.js';
 
 const log = createLogger('telegram-adapter');
 
@@ -152,8 +153,32 @@ export class TelegramAdapter implements IChannelAdapter {
       channelType: isDM ? 'direct' : 'group',
       content: message.text,
       timestamp: message.metadata.dateSent,
+      ...imageFetcher(message.attachments),
     };
 
     await this._messageHandler(msg);
   }
+}
+
+/**
+ * #338: photos sent to the bot. The chat SDK hands each attachment a
+ * `fetchData()` that downloads it with the bot token; it runs only when the
+ * ChannelManager calls fetchImages, after the policy gate.
+ */
+export function imageFetcher(attachments: Message['attachments'] | undefined): { fetchImages?: () => Promise<ImageLoadResult> } {
+  const images = (attachments ?? []).filter((a) => a.type === 'image' || looksLikeImageAttachment(a.mimeType, a.name));
+  if (images.length === 0) return {};
+  return {
+    fetchImages: () => collectImages(images.map((a) => ({
+      name: a.name ?? 'photo',
+      load: async () => {
+        const data = Buffer.isBuffer(a.data) ? a.data
+          : a.fetchData ? await a.fetchData()
+          : a.data ? Buffer.from(await (a.data as Blob).arrayBuffer())
+          : undefined;
+        if (!data) return { skipped: `${a.name ?? 'photo'}: Telegram gave no way to download it` };
+        return imageFromBuffer(data, a.name ?? 'photo');
+      },
+    }))),
+  };
 }

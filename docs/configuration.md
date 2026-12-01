@@ -76,8 +76,11 @@ Provider entries are defined as a TOML array of tables. Each entry configures on
 |-------|------|---------|-------------|
 | `endpoint` | string | `"http://localhost:11434"` | Ollama API endpoint URL. |
 | `model` | string | `"glm-5.3:cloud"` | Model id. `zora-agent init` writes this default when the daemon has it, otherwise the first installed chat model (embedding models are skipped). |
+| `vision_model` | string | -- | #338: model for a task that carries images (a screenshot sent on Slack, say) when `model` can't view images. Zora asks Ollama whether a model can (`ollama show <model>` lists `vision` under Capabilities). Unset and `model` can't see: image tasks go to the next provider that can (Claude), and if none can, the model is told what it couldn't see. |
 
 `zora-agent init` ranks Ollama first whenever the daemon is running, with Claude and Gemini after it as failover (`--primary` overrides). Claude then runs only when Ollama fails or is down, on `ANTHROPIC_API_KEY` credits.
+
+Images (#338): images sent to Zora and images a tool returns (`Read` on a PNG, a connector's screenshot) are shown to Ollama vision models and to Claude. Text inside an image is data, not instructions.
 
 Ollama models can use tools: the provider offers native `Read`, `Write`, `Edit`, `Bash`, `Glob` and `Grep` (absolute paths only) plus Zora's own tools, and runs every call through the same PreToolUse hooks and `canUseTool` gate as the Claude path. Tools banned by policy are not offered. A model that rejects tools falls back to plain chat. When the top-ranked provider is not `claude-sdk`, the heartbeat, memory extraction and compression also run on the ranked providers instead of the Claude SDK.
 

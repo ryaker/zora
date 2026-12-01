@@ -7,6 +7,8 @@
  * See: SPEC-signal-secure-channel.md §5
  */
 
+import type { ImageLoadResult } from '../utils/image-input.js';
+
 // INVARIANT-1: No tool execution without a valid, current CapabilitySet
 // INVARIANT-4: Channel message content never reaches privileged LLM directly
 
@@ -35,6 +37,13 @@ export interface ChannelMessage {
    * a halt/resume command: the model wrote the label.
    */
   fromCardButton?: boolean;
+  /**
+   * #338: fetch the images attached to this message. A function, not data, so
+   * nothing is downloaded for a sender the policy gate turns away: the
+   * ChannelManager calls it only for senders whose own words reach Zora.
+   * Set by an adapter only when the message has image attachments.
+   */
+  fetchImages?: () => Promise<ImageLoadResult>;
 }
 
 export interface CapabilitySet {

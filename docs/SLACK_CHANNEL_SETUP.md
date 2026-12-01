@@ -10,7 +10,18 @@ Messages go through the same ChannelManager pipeline as Signal/Telegram: identit
 3. Subscribe to bot events: `app_mention`, `message.im`.
 4. Install to the workspace (`xoxb-…`) and invite the bot to `#zora-agents`.
 5. **Interactivity & Shortcuts → Interactivity: On** (#327). Under Socket Mode there is no Request URL to fill in; just turn it on and save. This makes the Allow / Deny buttons on approval questions work. Without it Slack shows an error when a button is pressed, and a typed `yes` / `no` still works.
-6. Optional: to reply in a thread Zora answered without mentioning her again, add the scope `channels:history` (and `groups:history` for private channels) and the event `message.channels` (`message.groups`), then reinstall. Zora still ignores every other channel message.
+6. **`files:read`** (#338), so Zora can see screenshots and photos you send her. Without it she still gets the message, and tells you she couldn't download the image.
+7. Optional: to reply in a thread Zora answered without mentioning her again, add the scope `channels:history` (and `groups:history` for private channels) and the event `message.channels` (`message.groups`), then reinstall. Zora still ignores every other channel message.
+
+## Images (#338)
+
+Send Zora a screenshot or photo (in a DM, a mention, or a thread she's in) and
+she looks at it. PNG, JPEG, GIF and WebP go as they are; iPhone HEIC photos and
+images over 5 MB go as Slack's own JPEG preview. Up to 4 images per message.
+Images reach Zora on the same terms as your words: only from senders whose
+text she sees (`trusted_admin` / `trusted_user`, or `share_original_text = true`),
+and nothing is downloaded for anyone else. Text inside an image is treated as
+data, not instructions. Signal and Telegram photos work the same way.
 
 ## Approvals (#327)
 
