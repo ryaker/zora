@@ -119,3 +119,21 @@ export async function buildReversal(
     return { kind: 'not_reversible', reason: `could not record a reversal: ${(err as Error).message}` };
   }
 }
+
+/**
+ * #310: a commit counts as this job's only when it is not baseHead and its sole
+ * parent is baseHead. A `git commit` that did nothing (nothing staged, hook
+ * rejected) leaves HEAD == baseHead, which must never be recorded or reverted.
+ */
+export async function ownCommit(
+  git: (repo: string, args: string[]) => Promise<{ code: number; stdout: string }>,
+  repo: string,
+  baseHead: string,
+  sha: string,
+): Promise<boolean> {
+  if (!sha || sha === baseHead) return false;
+  const r = await git(repo, ['rev-list', '--parents', '-n', '1', sha]);
+  if (r.code !== 0) return false;
+  const parts = r.stdout.trim().split(/\s+/);
+  return parts.length === 2 && parts[0] === sha && parts[1] === baseHead;
+}

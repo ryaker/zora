@@ -19,7 +19,7 @@
 
 import fs from 'node:fs/promises';
 import type { AuditEntry } from './security-types.js';
-import { gitOut, sha256Hex } from './reversal.js';
+import { gitOut, sha256Hex, ownCommit } from './reversal.js';
 import type { Reversal } from './reversal.js';
 
 export type UndoStatus =
@@ -145,6 +145,7 @@ export async function undoJob(
     const sha = res?.commit;
     const t = sha ? `${sha.slice(0, 12)} in ${reversal.repo}` : reversal.repo;
     if (!sha) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'not-reversible', reason: 'no commit was recorded for this entry' }); continue; }
+    if (!(await ownCommit(env.git, reversal.repo, reversal.baseHead, sha))) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: 'commit is not a single commit on top of the recorded base HEAD' }); continue; }
     const anc = await env.git(reversal.repo, ['merge-base', '--is-ancestor', sha, 'HEAD']);
     if (anc.code !== 0) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: 'commit is no longer an ancestor of HEAD' }); continue; }
     const parents = await env.git(reversal.repo, ['rev-list', '--parents', '-n', '1', sha]);

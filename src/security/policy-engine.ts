@@ -29,7 +29,7 @@ import type { BudgetStatus, DryRunResult } from './security-types.js';
 import type { IntentCapsuleManager } from './intent-capsule.js';
 import type { AuditLogger } from './audit-logger.js';
 import type { ApprovalQueue } from '../core/approval-queue.js';
-import { buildReversal, realReversalEnv } from './reversal.js';
+import { buildReversal, realReversalEnv, ownCommit, gitOut } from './reversal.js';
 import { findCoveringGrant, parseGitPush, type ActionGrant } from './action-grants.js';
 import {
   shellTokenize,
@@ -122,7 +122,7 @@ export class PolicyEngine {
   private _intentCapsuleManager?: IntentCapsuleManager;
   private _auditLogger?: AuditLogger;
   /** #310: reversals recorded before a call ran, waiting for its outcome. */
-  private readonly _pendingReversals = new Map<string, { reversalId: string; kind: string }>();
+  private readonly _pendingReversals = new Map<string, { reversalId: string; kind: string; repo?: string; baseHead?: string }>();
   /** #325: see setHaltCheck(). */
   private _haltCheck?: () => string | null;
 
@@ -440,7 +440,11 @@ export class PolicyEngine {
         parameters: { action, grantId, detail, reversal },
         result: { approvalSkipped: true },
       });
-      this._pendingReversals.set(reversalKey(toolName, input), { reversalId: reversal.reversalId, kind: reversal.kind });
+      this._pendingReversals.set(reversalKey(toolName, input), {
+        reversalId: reversal.reversalId,
+        kind: reversal.kind,
+        ...(reversal.kind === 'git_commit' ? { repo: reversal.repo, baseHead: reversal.baseHead } : {}),
+      });
       return true;
     } catch (err) {
       log.error({ err, grantId, action }, 'could not audit grant use — falling back to approval');
@@ -461,7 +465,11 @@ export class PolicyEngine {
     this._pendingReversals.delete(key);
     try {
       let commit: string | undefined;
-      if (!failed && pending.kind === 'git_commit') commit = (await realReversalEnv().gitHead(process.cwd())) ?? undefined;
+      if (!failed && pending.kind === 'git_commit' && pending.repo && pending.baseHead) {
+        // Read HEAD from the recorded repo; keep it only if it sits directly on baseHead (a no-op commit leaves HEAD == baseHead).
+        const head = await realReversalEnv(pending.repo).gitHead(pending.repo);
+        if (head && await ownCommit(gitOut, pending.repo, pending.baseHead, head)) commit = head;
+      }
       await this._auditLogger.log({
         jobId: this._sessionId ?? 'unknown',
         eventType: 'grant_result',

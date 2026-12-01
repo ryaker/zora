@@ -93,14 +93,14 @@ describe('git commit', () => {
   const commit = async (name: string, body: string) => { await fs.writeFile(path.join(dir, name), body); git('add', '-A'); git('commit', '-qm', name); return git('rev-parse', 'HEAD'); };
 
   it('reverts only recorded commits, newest first, and leaves others alone', async () => {
-    await commit('base', '0');
+    const base0 = await commit('base', '0');
     const mine1 = await commit('m1', '1');
-    await commit('theirs', '2'); // not recorded by the job
+    const theirsSha = await commit('theirs', '2'); // not recorded by the job
     const mine2 = await commit('m2', '3');
     const rec = (head: string): Reversal => ({ kind: 'git_commit', repo: dir, baseHead: head });
     const es = [
-      applied(rec('x'), 'r1', 1), result('r1', true, 2, mine1),
-      applied(rec('x'), 'r2', 3), result('r2', true, 4, mine2),
+      applied(rec(base0), 'r1', 1), result('r1', true, 2, mine1),
+      applied(rec(theirsSha), 'r2', 3), result('r2', true, 4, mine2),
     ];
     const out = await undoJob(es, JOB, realUndoEnv(allow), true);
     expect(out.map(i => i.status)).toEqual(['undone', 'undone']);
@@ -110,11 +110,11 @@ describe('git commit', () => {
     expect(git('log', '--format=%s')).toMatch(/Revert "m2"/);
   });
   it('a conflicting revert is aborted, reported skipped, and the tree is untouched', async () => {
-    await commit('f', 'v1');
+    const v1 = await commit('f', 'v1');
     const mine = await commit('f', 'v2');
     await commit('f', 'v3'); // reverting v2 now conflicts
     const before = git('rev-parse', 'HEAD');
-    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead: 'x' }, 'r1', 1), result('r1', true, 2, mine)], JOB, realUndoEnv(allow), true);
+    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead: v1 }, 'r1', 1), result('r1', true, 2, mine)], JOB, realUndoEnv(allow), true);
     expect(out[0]!.status).toBe('skipped');
     expect(git('rev-parse', 'HEAD')).toBe(before);
     expect(git('status', '--porcelain')).toBe('');
@@ -127,10 +127,22 @@ describe('git commit', () => {
     const out = await undoJob([applied(rec, 'r1', 1), result('r1', true, 2, off), applied(rec, 'r2', 3)], JOB, realUndoEnv(allow), false);
     expect(out.map(i => i.status)).toEqual(['not-reversible', 'blocked']);
   });
+  it('a recorded sha equal to baseHead (a no-op commit) is blocked and never reverted', async () => {
+    await commit('older', '0'); const head = await commit('base', '1');
+    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead: head }, 'r1', 1), result('r1', true, 2, head)], JOB, realUndoEnv(allow), true);
+    expect(out[0]!.status).toBe('blocked');
+    expect(git('rev-parse', 'HEAD')).toBe(head);
+    expect(git('log', '--format=%s')).not.toMatch(/Revert/);
+  });
+  it('a recorded sha whose parent is not baseHead is blocked', async () => {
+    const b0 = await commit('base', '0'); await commit('x1', '1'); const mine = await commit('x2', '2');
+    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead: b0 }, 'r1', 1), result('r1', true, 2, mine)], JOB, realUndoEnv(allow), true);
+    expect(out[0]!.status).toBe('blocked');
+  });
   it('a denied git inverse is reported, not retried, and nothing runs', async () => {
-    await commit('base', '0'); const mine = await commit('m', '1');
+    const b0 = await commit('base', '0'); const mine = await commit('m', '1');
     let calls = 0;
-    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead: 'x' }, 'r1', 1), result('r1', true, 2, mine)], JOB, realUndoEnv(async () => { calls++; return { allowed: false, reason: 'no' }; }), true);
+    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead: b0 }, 'r1', 1), result('r1', true, 2, mine)], JOB, realUndoEnv(async () => { calls++; return { allowed: false, reason: 'no' }; }), true);
     expect(out[0]!.status).toBe('denied'); expect(calls).toBe(1);
     expect(git('rev-parse', 'HEAD')).toBe(mine);
   });
@@ -227,5 +239,33 @@ describe('PolicyEngine records the reversal before the action and settles after 
     expect(second.parameters).toMatchObject({ reversalId: first.parameters.reversal.reversalId, applied: false });
     await engine.settleReversal('Write', input, false); // already settled: no second entry
     expect(log).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('settleReversal does not record a commit that did nothing (#310)', () => {
+  it('nothing staged: git commit fails to move HEAD, so no commit sha is recorded', async () => {
+    git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't'); git('config', 'commit.gpgsign', 'false');
+    await fs.writeFile(path.join(dir, 'a'), '1'); git('add', '-A'); git('commit', '-qm', 'a');
+    const policy: ZoraPolicy = {
+      filesystem: { allowed_paths: [dir], denied_paths: [], resolve_symlinks: true, follow_symlinks: false },
+      shell: { mode: 'allowlist', allowed_commands: ['git'], denied_commands: [], split_chained_commands: true, max_execution_time: '1m' },
+      actions: { reversible: [], irreversible: [], always_flag: ['git_operation'] },
+      network: { allowed_domains: [], denied_domains: [], max_request_size: '10mb' },
+    };
+    const engine = new PolicyEngine(policy);
+    const log = vi.fn(async () => ({}));
+    engine.setFlagCallback(async () => false);
+    engine.setAuditLogger({ log } as never);
+    const spy = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    try {
+      const input = { command: 'git commit -m nothing' };
+      const res = await engine.createCanUseTool(() => [{ id: 'g', action: 'git_operation' }])('Bash', input, { signal: new AbortController().signal });
+      expect(res.behavior).toBe('allow');
+      try { git('commit', '-m', 'nothing'); } catch { /* nothing to commit: exit 1, tool result would not look failed to the hook */ }
+      await engine.settleReversal('Bash', input, false);
+    } finally { spy.mockRestore(); }
+    const settle = log.mock.calls.map(c => c[0] as { eventType: string; parameters: Record<string, unknown> }).find(e => e.eventType === 'grant_result');
+    expect(settle).toBeDefined();
+    expect(settle!.parameters['commit']).toBeUndefined();
   });
 });
