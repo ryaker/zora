@@ -62,8 +62,8 @@ import { MemoryManager } from '../memory/memory-manager.js';
 import { ExtractionPipeline } from '../memory/extraction-pipeline.js';
 import { createMemoryTools } from '../tools/memory-tools.js';
 import type { RepeatedBlockMonitor } from '../core/repeated-block-monitor.js';
-import { HaltSwitch, HaltedError, HALTED_MESSAGE, haltReply, parseHaltCommand, type HaltState, type HaltResult } from '../security/halt-switch.js';
-import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, OWNER_CHANNEL_ROLE, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
+import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState, type HaltResult } from '../security/halt-switch.js';
+import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT, AdvisorProviderMismatchError } from '../tools/advisor-tool.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
@@ -106,11 +106,6 @@ import { createPlanWorkflowTool } from '../tools/planning-tool.js';
 import { createSpawnZoraTool } from './tools/spawn-zora-agent.js';
 import { SkillSynthesizer } from '../skills/SkillSynthesizer.js';
 import type { CapabilitySet, ChannelMessage } from '../types/channel.js';
-import { ChannelIdentityRegistry } from '../channels/channel-identity-registry.js';
-import { ChannelPolicyGate } from '../channels/channel-policy-gate.js';
-import { CapabilityResolver } from '../channels/capability-resolver.js';
-import { SignalIntakeAdapter } from '../channels/signal/signal-intake-adapter.js';
-import { SignalResponseGateway } from '../channels/signal/signal-response-gateway.js';
 import type { SettingsNotInEffectNotice } from '../providers/claude-provider.js';
 import { ClaudeProvider } from '../providers/claude-provider.js';
 import { buildRuntimeFacts, reportedModel, withRuntimeFacts, zoraBuild } from './runtime-facts.js';
@@ -292,11 +287,6 @@ export class Orchestrator {
   private _tlciInitP?: Promise<void>; // Promise guard prevents double-init on concurrent calls
 
   // Signal channel components (optional — only initialized if channel-policy.toml exists)
-  private _signalIntake?: SignalIntakeAdapter;
-  private _signalGateway?: SignalResponseGateway;
-  private _channelRegistry?: ChannelIdentityRegistry;
-  private _channelPolicyGate?: ChannelPolicyGate;
-  private _capabilityResolver?: CapabilityResolver;
 
   // Autonomous skill generation (post-session)
   private _skillSynthesizer!: SkillSynthesizer;
@@ -1050,139 +1040,12 @@ export class Orchestrator {
     // (daemon.ts reads getTLCICostTracker() synchronously when constructing DashboardServer)
     await this._ensureTLCI();
 
-    // Signal channel — daemon-only. Skip in one-shot ask mode (skipChannels=true).
-    if (!this._skipChannels) {
-      await this._bootSignalChannel();
-    }
+    // #340: Signal intake is owned by ChannelManager (registered in daemon.ts),
+    // which runs quarantine, shared-text rules, history, cards and images. The
+    // old orchestrator-side Signal intake submitted tasks directly and bypassed
+    // all of that (INVARIANT-4/9), and double-answered every message.
 
     this._booted = true;
-  }
-
-  /**
-   * Boot the Signal secure channel if config/channel-policy.toml is present.
-   * Skips gracefully if the file doesn't exist (channel disabled).
-   */
-  private async _bootSignalChannel(): Promise<void> {
-    const policyPath = path.join(this._baseDir, 'config', 'channel-policy.toml');
-    try {
-      await fs.promises.access(policyPath);
-    } catch {
-      log.info('[signal] channel-policy.toml not found — Signal channel disabled');
-      return;
-    }
-
-    try {
-      this._channelRegistry = await ChannelIdentityRegistry.load(policyPath);
-      this._channelRegistry.listenForReload();
-
-      const modelPath = path.join(this._baseDir, 'config', 'casbin', 'model.conf');
-      this._channelPolicyGate = new ChannelPolicyGate(this._channelRegistry, modelPath);
-      await this._channelPolicyGate.init();
-
-      this._capabilityResolver = new CapabilityResolver(
-        this._channelRegistry,
-        this._channelPolicyGate,
-      );
-
-      const signalConfig = this._channelRegistry.getSignalConfig();
-      const phoneNumber = signalConfig?.phone_number ?? process.env['ZORA_SIGNAL_PHONE'];
-      if (!phoneNumber) {
-        log.warn('[signal] No phone_number in channel-policy.toml and ZORA_SIGNAL_PHONE not set — Signal channel disabled');
-        return;
-      }
-
-      const rawCliPath = signalConfig?.signal_cli_path;
-      const cliPath = rawCliPath
-        ? rawCliPath.replace(/^~/, process.env['HOME'] ?? '')
-        : undefined;
-      this._signalIntake = new SignalIntakeAdapter(phoneNumber, cliPath);
-      this._signalIntake.onMessage(async (msg: ChannelMessage) => {
-        await this._handleChannelMessage(msg);
-      });
-
-      await this._signalIntake.start();
-
-      // Share the connected SignalCli from intake — avoids a second disconnected instance
-      const connectedCli = this._signalIntake.getCli();
-      if (!connectedCli) throw new Error('SignalIntakeAdapter connected but getCli() returned null');
-      this._signalGateway = new SignalResponseGateway(connectedCli);
-      log.info({ phoneNumber }, '[signal] Channel online');
-    } catch (err) {
-      log.error({ err }, '[signal] Channel failed to start — continuing without it');
-    }
-  }
-
-  /**
-   * Handle an inbound ChannelMessage from Signal.
-   * Enforces policy gate → capability resolution → task submission.
-   */
-  private async _handleChannelMessage(msg: ChannelMessage): Promise<void> {
-    if (!this._channelPolicyGate || !this._capabilityResolver || !this._signalGateway) return;
-
-    // INVARIANT-3: Unknown senders receive no response
-    const allowed = await this._channelPolicyGate.canIntake(msg.from.phoneNumber, msg.channelId);
-    if (!allowed) {
-      log.warn({ sender: msg.from.phoneNumber }, '[signal] Unauthorized sender — silently dropped');
-      return;
-    }
-
-    const capability = await this._capabilityResolver.resolve(msg.from.phoneNumber, msg.channelId);
-    if (!capability || capability.allowedTools.length === 0) {
-      log.warn({ sender: msg.from.phoneNumber }, '[signal] No capability — denied');
-      return;
-    }
-
-    // #325: this legacy Signal intake runs alongside ChannelManager's in the
-    // daemon, so it must treat the kill switch the same way: the owner's
-    // "halt"/"resume" flips the switch and never becomes a task. Anyone else's
-    // falls through to the normal path, which refuses while halted.
-    const haltCommand = parseHaltCommand(msg.content);
-    if (haltCommand && capability.role === OWNER_CHANNEL_ROLE && !msg.from.phoneNumber.startsWith('team:')) {
-      const by = `signal:${msg.from.phoneNumber}`;
-      // Both intakes may see the same message; only the one that changes the
-      // state replies, so the owner gets one confirmation.
-      const wasHalted = this.haltStatus().halted;
-      if (haltCommand === 'halt' && !wasHalted) {
-        const { state, cancelled } = await this.halt(by);
-        await this._signalGateway.send(msg.from, msg.channelId, haltReply('halt', state.persisted, cancelled.length))
-          .catch(() => { /* suppress send errors */ });
-      } else if (haltCommand === 'resume' && wasHalted) {
-        const state = await this.resume(by);
-        await this._signalGateway.send(msg.from, msg.channelId, haltReply('resume', state.persisted))
-          .catch(() => { /* suppress send errors */ });
-      }
-      return;
-    }
-
-    try {
-      let response = '';
-      await this.submitTask({
-        prompt: msg.content,
-        channelContext: { capability, channelMessage: msg },
-        onEvent: (event) => {
-          // Accumulate text deltas and full text events into the response
-          if (event.type === 'text' || event.type === 'text.delta') {
-            const c = event.content as { text?: string };
-            if (c?.text) response += c.text;
-          }
-        },
-      });
-
-      if (response) {
-        await this._signalGateway.send(msg.from, msg.channelId, response, {
-          quoteTimestamp: msg.timestamp.getTime(),
-          quoteAuthor: msg.from.phoneNumber,
-        });
-      }
-    } catch (err) {
-      log.error({ err, sender: msg.from.phoneNumber }, '[signal] Task failed');
-      // Send sanitized error — no stack traces, no internal paths
-      await this._signalGateway.send(
-        msg.from,
-        msg.channelId,
-        'Sorry, I ran into an error processing that request. Please try again.',
-      ).catch(() => { /* suppress send errors */ });
-    }
   }
 
   /**
@@ -1266,12 +1129,6 @@ export class Orchestrator {
     if (this._routineManager) {
       this._routineManager.stopAll();
       this._routineManager = null;
-    }
-
-    // Signal channel — graceful shutdown
-    if (this._signalIntake) {
-      await this._signalIntake.stop();
-      this._signalIntake = undefined;
     }
 
     this._booted = false;
