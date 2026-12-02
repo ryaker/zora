@@ -107,6 +107,11 @@ export async function undoJob(
 ): Promise<UndoItem[]> {
   const { items, results } = recorded(entries, jobId);
   const out: UndoItem[] = [];
+  // #346: a dry run changes nothing, so later items would see the real files and disagree with --apply
+  // (create a then move a->b: apply restores a, then deletes it). Planned file state lives here: path -> hash, null = gone.
+  const sim = new Map<string, string | null>();
+  const hashOf = async (p: string) => (sim.has(p) ? sim.get(p)! : env.hashFile(p));
+  const existsOf = async (p: string) => (sim.has(p) ? sim.get(p) !== null : env.exists(p));
 
   const handle = async ({ entry, reversal, reversalId }: Recorded): Promise<void> => {
     const id = entry.entryId;
@@ -128,24 +133,24 @@ export async function undoJob(
 
     if (reversal.kind === 'file_create') {
       const t = reversal.path;
-      const h = await env.hashFile(t);
+      const h = await hashOf(t);
       if (h === null) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: 'file is gone or is not a regular file' }); return; }
       if (h !== reversal.sha256) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: 'file changed since the job created it' }); return; }
       const auth = await env.authorize(`rm ${t}`, [t]);
       if (!auth.allowed) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'denied', reason: auth.reason ?? 'denied by policy' }); return; }
-      out.push(await perform(id, reversal.kind, t, apply, () => env.remove(t)));
+      out.push(await perform(id, reversal.kind, t, apply, () => env.remove(t), () => { sim.set(t, null); }));
       return;
     }
 
     if (reversal.kind === 'file_move') {
       const t = `${reversal.to} -> ${reversal.from}`;
-      const h = await env.hashFile(reversal.to);
+      const h = await hashOf(reversal.to);
       if (h === null) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: `${reversal.to} is gone or is not a regular file` }); return; }
       if (h !== reversal.sha256) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: `${reversal.to} changed since the job moved it` }); return; }
-      if (await env.exists(reversal.from)) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: `${reversal.from} is taken again` }); return; }
+      if (await existsOf(reversal.from)) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: `${reversal.from} is taken again` }); return; }
       const auth = await env.authorize(`mv ${reversal.to} ${reversal.from}`, [reversal.to, reversal.from]);
       if (!auth.allowed) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'denied', reason: auth.reason ?? 'denied by policy' }); return; }
-      out.push(await perform(id, reversal.kind, t, apply, () => env.move(reversal.to, reversal.from)));
+      out.push(await perform(id, reversal.kind, t, apply, () => env.move(reversal.to, reversal.from), () => { sim.set(reversal.from, h); sim.set(reversal.to, null); }));
       return;
     }
 
@@ -197,8 +202,8 @@ function targetOf(r: Reversal): string {
   }
 }
 
-async function perform(entryId: string, kind: string, target: string, apply: boolean, run: () => Promise<void>): Promise<UndoItem> {
-  if (!apply) return { entryId, kind, target, status: 'will-undo' };
+async function perform(entryId: string, kind: string, target: string, apply: boolean, run: () => Promise<void>, simulate: () => void): Promise<UndoItem> {
+  if (!apply) { simulate(); return { entryId, kind, target, status: 'will-undo' }; }
   try {
     await run();
     return { entryId, kind, target, status: 'undone' };
