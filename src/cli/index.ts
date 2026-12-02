@@ -29,6 +29,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import { registerMemoryCommands } from './memory-commands.js';
 import { registerAuditCommands } from './audit-commands.js';
+import { registerJobCommands } from './job-commands.js';
 import { registerEditCommands } from './edit-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerSteerCommands } from './steer-commands.js';
@@ -595,6 +596,12 @@ registerAuditCommands(
   program,
   () => _secCfg.auditLog,
   { hashChain: _secCfg.hashChain, singleWriter: _secCfg.singleWriter },
+);
+registerJobCommands(
+  program,
+  () => _secCfg.auditLog,
+  { hashChain: _secCfg.hashChain, singleWriter: _secCfg.singleWriter },
+  async () => new PolicyEngine(await resolvePolicy({ projectDir: process.cwd() })),
 );
 registerEditCommands(program, configDir);
 registerTeamCommands(program, configDir);

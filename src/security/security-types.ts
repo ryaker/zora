@@ -26,6 +26,8 @@ export type AuditEntryEventType =
   | 'goal_drift'
   // #233: an always_flag action ran under a per-job grant (carries the grant id)
   | 'grant_applied'
+  // #310: how a grant-covered action ended (applied or not, and the commit it made), linked by reversalId
+  | 'grant_result'
   // #325: the kill switch was flipped (halt or resume, and by whom)
   | 'halt_switch';
 

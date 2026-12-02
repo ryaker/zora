@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import type { ToolHook, ToolCallContext, ToolHookResult } from '../tool-hook-runner.js';
+import { resultLooksFailed } from './reversal-settle.js';
 
 /** Exported so the audit viewer (#333) redacts exactly as the writer does. */
 export function redactSecrets(obj: unknown, depth = 0): unknown {
@@ -33,7 +34,11 @@ export class AuditLogHook implements ToolHook {
   name = 'audit-log';
   phase = 'after' as const;
 
-  constructor(private readonly _logPath = path.join(os.homedir(), '.zora', 'audit.jsonl')) {}
+  constructor(
+    private readonly _logPath = path.join(os.homedir(), '.zora', 'audit.jsonl'),
+    /** #310: told how each call ended so grant reversals can be settled. Observational: errors are swallowed. */
+    private readonly _settle?: (tool: string, args: Record<string, unknown>, failed: boolean) => Promise<void>,
+  ) {}
 
   async run(ctx: ToolCallContext): Promise<ToolHookResult> {
     const entry = JSON.stringify({
@@ -47,6 +52,10 @@ export class AuditLogHook implements ToolHook {
 
     await fs.mkdir(path.dirname(this._logPath), { recursive: true });
     await fs.appendFile(this._logPath, entry + '\n', 'utf-8');
+
+    if (this._settle) {
+      try { await this._settle(ctx.tool, ctx.arguments, resultLooksFailed(ctx.result)); } catch { /* never change the tool outcome */ }
+    }
 
     return { allow: true };
   }

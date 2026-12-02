@@ -944,7 +944,8 @@ export class Orchestrator {
     // (we warn above and always enable auditing, but the value is still boolean false).
     // Normalize to a string before calling .replace() to avoid a boot-time crash.
     const auditLogPath = (typeof sec.audit_log === 'string' ? sec.audit_log : '~/.zora/audit/audit.jsonl').replace(/^~/, os.homedir());
-    this._toolHookRunner.register(new AuditLogHook(auditLogPath));
+    // #310: the same after-hook also tells the policy engine how each call ended, so `job undo` skips actions that failed.
+    this._toolHookRunner.register(new AuditLogHook(auditLogPath, (tool, args, failed) => this._policyEngine.settleReversal(tool, args, failed)));
     // AuditLogger: structured hash-chained security event log (boot/shutdown/auth events).
     // audit_hash_chain and audit_single_writer config fields take effect here.
     // SEC-25: the `-security` derivation lives in securityAuditLogPath() so the
@@ -2768,6 +2769,7 @@ export class Orchestrator {
         const tok = this._activeTokens.get(jobId);
         if (tok) tok.grants = [...(tok.grants ?? []), grant];
       },
+      jobId,
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
       // #325: the kill switch is checked before anything else, on every call.
