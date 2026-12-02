@@ -334,3 +334,18 @@ describe('round 2 (#344)', () => {
     await expect(fs.access(path.join(dir, '.git', 'REVERT_HEAD'))).resolves.toBeUndefined();
   });
 });
+
+describe('ordering (#345)', () => {
+  it('entries with equal timestamps undo in reverse append order', async () => {
+    const a = path.join(dir, 'a'); const b = path.join(dir, 'b'); const c = path.join(dir, 'c');
+    await fs.writeFile(c, 'x');
+    const h = sha256Hex('x');
+    const es = [
+      applied({ kind: 'file_move', from: a, to: b, sha256: h }, 'r1', 5), result('r1', true, 5),
+      applied({ kind: 'file_move', from: b, to: c, sha256: h }, 'r2', 5), result('r2', true, 5),
+    ];
+    const out = await undoJob(es, JOB, realUndoEnv(allow), true);
+    expect(out.map(i => i.status)).toEqual(['undone', 'undone']);
+    expect(await fs.readFile(a, 'utf8')).toBe('x');
+  });
+});
