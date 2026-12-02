@@ -349,3 +349,19 @@ describe('ordering (#345)', () => {
     expect(await fs.readFile(a, 'utf8')).toBe('x');
   });
 });
+
+describe('git revert authorises every touched path (#347)', () => {
+  it('denies the revert when the commit touched a path policy forbids, though the repo root is allowed', async () => {
+    git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't'); git('config', 'commit.gpgsign', 'false');
+    await fs.writeFile(path.join(dir, 'base'), '0'); git('add', '-A'); git('commit', '-qm', 'base');
+    const baseHead = git('rev-parse', 'HEAD');
+    await fs.mkdir(path.join(dir, 'private')); await fs.writeFile(path.join(dir, 'private', 'data'), 's');
+    git('add', '-A'); git('commit', '-qm', 'c'); const sha = git('rev-parse', 'HEAD');
+    const seen: string[][] = [];
+    const env = realUndoEnv(async (_c, paths) => { seen.push(paths); return paths.some(p => p.includes(path.sep + 'private' + path.sep)) ? { allowed: false, reason: 'private is denied' } : { allowed: true }; });
+    const out = await undoJob([applied({ kind: 'git_commit', repo: dir, baseHead }, 'r1', 1), result('r1', true, 2, sha)], JOB, env, true);
+    expect(out[0]).toMatchObject({ status: 'denied', reason: 'private is denied' });
+    expect(seen[0]).toContain(path.join(dir, 'private', 'data'));
+    expect(git('rev-parse', 'HEAD')).toBe(sha); // nothing reverted
+  });
+});
