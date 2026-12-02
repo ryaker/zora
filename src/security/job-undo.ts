@@ -18,6 +18,7 @@
  */
 
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { AuditEntry } from './security-types.js';
 import { gitOut, sha256Hex, ownCommit } from './reversal.js';
 import type { Reversal } from './reversal.js';
@@ -157,7 +158,11 @@ export async function undoJob(
     if (anc.code !== 0) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: 'commit is no longer an ancestor of HEAD' }); return; }
     const parents = await env.git(reversal.repo, ['rev-list', '--parents', '-n', '1', sha]);
     if (parents.code !== 0 || parents.stdout.trim().split(/\s+/).length !== 2) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: 'not a single-parent commit' }); return; }
-    const auth = await env.authorize(`git revert --no-edit ${sha}`, [reversal.repo]);
+    // #347: a revert rewrites every file the commit touched, so authorise each of those paths, not only the repo root.
+    const changed = await env.git(reversal.repo, ['diff-tree', '--no-commit-id', '--name-only', '-r', '--no-renames', '-z', sha]);
+    if (changed.code !== 0) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'blocked', reason: 'could not list the files this commit changed' }); return; }
+    const touched = changed.stdout.split('\0').filter(Boolean).map((f) => path.resolve(reversal.repo, f));
+    const auth = await env.authorize(`git revert --no-edit ${sha}`, [reversal.repo, ...touched]);
     if (!auth.allowed) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'denied', reason: auth.reason ?? 'denied by policy' }); return; }
     if (!apply) { out.push({ entryId: id, kind: reversal.kind, target: t, status: 'will-undo' }); return; }
     // Someone else's revert/merge/cherry-pick/rebase in progress: leave it alone, and never --abort it.
