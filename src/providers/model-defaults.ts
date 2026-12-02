@@ -16,12 +16,15 @@ export const DEFAULT_QUARANTINE_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-pro';
 
 /**
- * Default model for the ollama provider (#260). The #236 bake-off's tentative
- * pick: tied on quality with the other cloud models, lowest latency and fewest
- * output tokens. Served by ollama.com on Rich's Ollama plan; a local-only
- * install should set `model` to something it has pulled.
+ * Default model for the ollama provider (#260). Switched from glm-5.3:cloud
+ * after the Dec 2026 bake-off rerun (5 repeats): tied at 20/20 on tool use and
+ * recall, lowest latency, and about 4x cheaper per successful task on
+ * ollama.com's per-token prices ($0.30/$1.20 vs $1.40/$4.40 per 1M). Pinned to
+ * the tested 1017 tag so the default doesn't move silently. glm-5.3:cloud
+ * stays a valid `model` value. Served by ollama.com on Rich's Ollama plan; a
+ * local-only install should set `model` to something it has pulled.
  */
-export const DEFAULT_OLLAMA_MODEL = 'glm-5.3:cloud';
+export const DEFAULT_OLLAMA_MODEL = 'deepseek-v4.1-flash:1017-cloud';
 
 /**
  * Default model for the consult_advisor tool (#261). Richard's pick: Fable.
