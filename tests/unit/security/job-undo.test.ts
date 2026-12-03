@@ -365,3 +365,23 @@ describe('git revert authorises every touched path (#347)', () => {
     expect(git('rev-parse', 'HEAD')).toBe(sha); // nothing reverted
   });
 });
+
+describe('dry run simulates planned file state (#346)', () => {
+  it('create a, then move a->b: dry run and apply report the same statuses', async () => {
+    const a = path.join(dir, 'a'); const b = path.join(dir, 'b');
+    await fs.writeFile(b, 'x'); // the job created a, then moved it to b
+    const h = sha256Hex('x');
+    const es = [
+      applied({ kind: 'file_create', path: a, sha256: h }, 'r1', 1), result('r1', true, 1),
+      applied({ kind: 'file_move', from: a, to: b, sha256: h }, 'r2', 2), result('r2', true, 2),
+    ];
+    const dry = await undoJob(es, JOB, realUndoEnv(allow), false);
+    await expect(fs.readFile(b, 'utf8')).resolves.toBe('x'); // dry run touched nothing
+    await expect(fs.access(a)).rejects.toThrow();
+    const real = await undoJob(es, JOB, realUndoEnv(allow), true);
+    expect(dry.map(i => i.status)).toEqual(['will-undo', 'will-undo']);
+    expect(real.map(i => i.status)).toEqual(['undone', 'undone']);
+    await expect(fs.access(a)).rejects.toThrow();
+    await expect(fs.access(b)).rejects.toThrow();
+  });
+});
