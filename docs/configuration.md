@@ -75,7 +75,7 @@ Provider entries are defined as a TOML array of tables. Each entry configures on
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `endpoint` | string | `"http://localhost:11434"` | Ollama API endpoint URL. |
-| `model` | string | `"glm-5.3:cloud"` | Model id. `zora-agent init` writes this default when the daemon has it, otherwise the first installed chat model (embedding models are skipped). |
+| `model` | string | `"deepseek-v4.1-flash:1017-cloud"` | Model id. `zora-agent init` writes this default when the daemon has it, otherwise the first installed chat model (embedding models are skipped). |
 | `vision_model` | string | -- | #338: model for a task that carries images (a screenshot sent on Slack, say) when `model` can't view images. Zora asks Ollama whether a model can (`ollama show <model>` lists `vision` under Capabilities). Unset and `model` can't see: image tasks go to the next provider that can (Claude), and if none can, the model is told what it couldn't see. |
 
 `zora-agent init` ranks Ollama first whenever the daemon is running, with Claude and Gemini after it as failover (`--primary` overrides). Claude then runs only when Ollama fails or is down, on `ANTHROPIC_API_KEY` credits.
