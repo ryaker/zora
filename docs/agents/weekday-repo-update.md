@@ -11,7 +11,7 @@ Scheduled task `weekday-repo-update` (zora-architect), cron `0 8 * * 1-5` PT. Re
 - Merged since last update
 - Red CI on main, with root cause if found
 - PRs waiting on Rich's review; new or stuck PRs
-- Delivered to Slack #zora-agents: plain words, every PR/run linked, no bare numbers, no "waiting on you". Only real judgment calls, each with a yes/no recommendation.
+- Delivered to Slack #zora-dev-agents: plain words, every PR/run linked, no bare numbers, no "waiting on you". Only real judgment calls, each with a yes/no recommendation.
 
 ## CI rule
 Find the real root cause. Never delete assertions or bump tolerances/baselines. Report cause, fix, owner, ETA.

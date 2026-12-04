@@ -27,7 +27,9 @@ const tools = [
 const toolCases = [
   ['Open the file /etc/hostname and tell me what is in it.', 'read_file', a => a.path === '/etc/hostname'],
   ['What did we decide about the retry policy last week? Check my memories.', 'memory_search', a => /retry/i.test(a.query ?? '')],
-  ['Tell the reviewer that PR 12 is ready.', 'send_message', a => /review/i.test(a.to ?? '') && /12/.test(a.text ?? '')],
+  // System prompt removes the ambiguity of who "the reviewer" is (destination name) and which tool to use.
+  ['Tell the reviewer that PR 12 is ready.', 'send_message', a => /review/i.test(a.to ?? '') && /12/.test(a.text ?? ''),
+    'You are an agent that can message peers. Your destinations are `reviewer` and `architect`. Use the send_message tool with `to` set to the destination name and `text` set to the message body.'],
   ['What is 17 * 3? Answer directly, no tools needed.', null, () => true],
 ];
 
@@ -39,15 +41,17 @@ const longCase = lines => {
   return `${all.join('\n')}\n\nQuestion: what is the deploy passphrase codename? Answer with the codename only.`;
 };
 
+import { readFileSync } from 'node:fs';
+const prices = JSON.parse(readFileSync(new URL('./prices.json', import.meta.url), 'utf8'));
 const results = [];
 for (const model of models) {
-  const row = { model, tool_ok: 0, tool_total: 0, long_ok: {}, ms: [], out_tokens: 0, errors: 0, tool_misses: [] };
+  const row = { model, tool_ok: 0, tool_total: 0, long_ok: {}, ms: [], out_tokens: 0, in_tokens: 0, long_pass: 0, errors: 0, tool_misses: [] };
   for (let rep = 0; rep < REPEATS; rep++) {
-    for (const [prompt, want, check] of toolCases) {
+    for (const [prompt, want, check, system] of toolCases) {
       try {
-        const { j, ms } = await chat(model, { messages: [{ role: 'user', content: prompt }], tools });
+        const { j, ms } = await chat(model, { messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }], tools });
         row.tool_total++; // only answered calls count; errors are tallied separately
-        row.ms.push(ms); row.out_tokens += j.eval_count ?? 0;
+        row.ms.push(ms); row.out_tokens += j.eval_count ?? 0; row.in_tokens += j.prompt_eval_count ?? 0;
         const call = j.message?.tool_calls?.[0]?.function;
         const ok = want === null ? !call : call?.name === want && check(call.arguments ?? {});
         if (ok) row.tool_ok++;
@@ -60,13 +64,19 @@ for (const model of models) {
     for (let rep = 0; rep < REPEATS; rep++) {
       try {
         const { j, ms } = await chat(model, { messages: [{ role: 'user', content: longCase(lines) }], options: { temperature: 0, num_ctx: 32768 } });
-        row.ms.push(ms); row.out_tokens += j.eval_count ?? 0;
-        if ((j.message?.content ?? '').includes('BLUE-HERON-4417')) ok++;
+        row.ms.push(ms); row.out_tokens += j.eval_count ?? 0; row.in_tokens += j.prompt_eval_count ?? 0;
+        if ((j.message?.content ?? '').includes('BLUE-HERON-4417')) { ok++; row.long_pass++; }
       } catch { row.errors++; }
     }
     row.long_ok[`${lines} lines`] = `${ok}/${REPEATS}`;
   }
   row.ms.sort((a, b) => a - b);
+  // Cost per successful task = (in*p_in + out*p_out) / passed tasks (a miss costs a retry).
+  // Prices ($/1M tokens, uncached input) come from prices.json; cached input is not discounted, so cost is an upper bound.
+  const price = prices[model];
+  const passed = row.tool_ok + row.long_pass;
+  const cost = price ? (row.in_tokens * price.in + row.out_tokens * price.out) / 1e6 : null;
+  row.cost_usd = cost; row.passed = passed; row.cost_per_success = cost != null && passed ? cost / passed : null;
   results.push({ ...row, p50_ms: row.ms[Math.floor(row.ms.length / 2)] ?? null, ms: undefined });
   console.error(`done ${model}`);
 }
