@@ -851,6 +851,35 @@ export interface RoutineConfig {
    * policy.toml checks.
    */
   grants?: RoutineGrant[];
+  /**
+   * #353: IANA time zone for `schedule` (e.g. "America/Los_Angeles"). Absent =
+   * the daemon's local time, as before. An unknown zone rejects the routine
+   * rather than silently firing at the wrong hour.
+   */
+  timezone?: string;
+  /**
+   * #353: where each run's result is posted, as Zora speaking as herself (no
+   * send approval: the destination is fixed in the routine, not chosen by the
+   * run). A run that fails posts a short failure note there instead of
+   * failing silently.
+   */
+  post_to?: RoutinePostTo;
+  /**
+   * #353: "zora" marks a routine Zora wrote with `schedule_routine`. Her tools
+   * may only replace or remove routines carrying this mark, so a routine the
+   * owner wrote by hand (possibly with grants) is never rewritten from chat.
+   */
+  created_by?: 'zora';
+}
+
+/** #353: a fixed delivery target for a routine's results. */
+export interface RoutinePostTo {
+  /** Channel adapter name, e.g. "slack". */
+  adapter: string;
+  /** Platform channel id (e.g. Slack "C0…"), or "direct" for a DM to `user`. */
+  channel: string;
+  /** Platform user id; required when channel = "direct". */
+  user?: string;
 }
 
 export interface RoutineGrant {

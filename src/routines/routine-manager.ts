@@ -19,7 +19,7 @@ import path from 'node:path';
 import os from 'node:os';
 import cron, { type ScheduledTask } from 'node-cron';
 import * as smol from 'smol-toml';
-import type { RoutineDefinition, CostTier } from '../types.js';
+import type { RoutineDefinition, RoutinePostTo, CostTier } from '../types.js';
 import type { ActionGrant } from '../security/action-grants.js';
 import { NOTIFY_ROUTINE_TOOLS } from '../security/tool-names.js';
 import { EventTriggerManager } from './event-triggers.js';
@@ -40,6 +40,16 @@ export type RoutineTaskSubmitter = (options: {
   /** #233: grants from the routine definition (trusted config, not model input). */
   grants?: ActionGrant[];
 }) => Promise<string>;
+
+/**
+ * #353: posts a routine's result (or failure note) to its `post_to` target, as
+ * Zora herself. Injected by the Orchestrator once channel adapters exist;
+ * routines can fire before that, so it is looked up at run time.
+ */
+export type RoutineDeliverer = (target: RoutinePostTo, text: string) => Promise<void>;
+
+/** #353: a Slack message holds ~40k chars; keep a failure note short. */
+const MAX_FAILURE_NOTE = 300;
 
 /** Default poll interval for EventTriggerManager (1 second). */
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -69,13 +79,17 @@ export class RoutineManager {
   private readonly _registrations: Map<string, Registration> = new Map();
   /** Tracks which watch_paths are associated with each routine name for logging. */
   private readonly _watchedRoutines: Map<string, string> = new Map();
+  /** #353: see RoutineDeliverer. */
+  private readonly _deliver?: () => RoutineDeliverer | undefined;
 
   constructor(
     submitTask: RoutineTaskSubmitter,
     baseDir: string = path.join(os.homedir(), '.zora'),
     pollIntervalMs: number = DEFAULT_POLL_INTERVAL_MS,
+    deliver?: () => RoutineDeliverer | undefined,
   ) {
     this._submitTask = submitTask;
+    this._deliver = deliver;
     this._routinesDir = path.join(baseDir, 'routines');
     this._eventTriggers = new EventTriggerManager({ pollIntervalMs });
   }
@@ -127,6 +141,23 @@ export class RoutineManager {
       this._eventTriggers.unwatch(prevPath);
       this._watchedRoutines.delete(name);
     }
+  }
+
+  /** #353: where routine files live (Zora's routine tools write here). */
+  get routinesDir(): string {
+    return this._routinesDir;
+  }
+
+  /** #353: stop a routine now (cancel_routine). True if it was loaded. */
+  unloadRoutine(name: string): boolean {
+    const loaded = this._registrations.has(name) || this._scheduledTasks.has(name) || this._watchedRoutines.has(name);
+    this._unloadRoutine(name);
+    return loaded;
+  }
+
+  /** #353: is a routine with this name currently scheduled or watched? */
+  isLoaded(name: string): boolean {
+    return this._scheduledTasks.has(name) || this._watchedRoutines.has(name);
   }
 
   /**
@@ -194,13 +225,14 @@ export class RoutineManager {
 
     const reg = this._register(definition);
     const schedule = routine.schedule;
+    // #353: "8 AM PT" must mean that wherever the daemon runs.
     const scheduledTask = cron.schedule(schedule, async () => {
       try {
         await this._runAndCheck(definition, reg);
       } catch (err) {
         log.error({ routine: routine.name, err }, 'Routine execution failed');
       }
-    });
+    }, routine.timezone ? { timezone: routine.timezone } : undefined);
 
     this._scheduledTasks.set(routine.name, scheduledTask);
   }
@@ -231,7 +263,7 @@ export class RoutineManager {
    * submission so overlapping triggers cannot admit more than the cap.
    */
   private async _runAndCheck(definition: RoutineDefinition, reg?: Registration): Promise<string> {
-    const { routine, task } = definition;
+    const { routine } = definition;
     const until = routine.until;
     // A stale scheduled/watch callback (unloaded, reloaded or stopAll'd) must not submit (#202).
     if (reg?.obsolete) return '';
@@ -245,15 +277,7 @@ export class RoutineManager {
 
     let result: string;
     try {
-      result = await this._submitTask({
-        prompt: task.prompt,
-        model: routine.model_preference,
-        maxCostTier: routine.max_cost_tier,
-        toolAllowlist: routine.does === 'notify' ? [...NOTIFY_ROUTINE_TOOLS] : undefined,
-        ...(routine.grants?.length
-          ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, ...(g.branches ? { branches: [...g.branches] } : {}), ...(g.remotes ? { remotes: [...g.remotes] } : {}), ...(g.destinations ? { destinations: [...g.destinations] } : {}) })) }
-          : {}),
-      });
+      result = await this._submitAndDeliver(definition);
     } finally {
       if (tracked) tracked.inFlight--;
     }
@@ -273,6 +297,52 @@ export class RoutineManager {
       }
     }
     return result;
+  }
+
+  /**
+   * One submission, then delivery to `post_to` when the routine has one
+   * (#353). A failed run posts a short note there and still throws, so the
+   * `until` bookkeeping above treats it as before. Delivery problems are
+   * logged, never thrown: a run that worked must not count as failed because
+   * Slack was down.
+   */
+  private async _submitAndDeliver(definition: RoutineDefinition): Promise<string> {
+    const { routine, task } = definition;
+    let result: string;
+    try {
+      result = await this._submitTask({
+        prompt: task.prompt,
+        model: routine.model_preference,
+        maxCostTier: routine.max_cost_tier,
+        toolAllowlist: routine.does === 'notify' ? [...NOTIFY_ROUTINE_TOOLS] : undefined,
+        ...(routine.grants?.length
+          ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, ...(g.branches ? { branches: [...g.branches] } : {}), ...(g.remotes ? { remotes: [...g.remotes] } : {}), ...(g.destinations ? { destinations: [...g.destinations] } : {}) })) }
+          : {}),
+      });
+    } catch (err) {
+      if (routine.post_to) {
+        const why = (err instanceof Error ? err.message : String(err)).slice(0, MAX_FAILURE_NOTE);
+        await this._post(routine.name, routine.post_to, `⚠️ Scheduled job "${routine.name}" did not finish: ${why}`);
+      }
+      throw err;
+    }
+    if (routine.post_to && typeof result === 'string' && result.trim()) {
+      await this._post(routine.name, routine.post_to, result);
+    }
+    return result;
+  }
+
+  private async _post(name: string, target: RoutinePostTo, text: string): Promise<void> {
+    const deliver = this._deliver?.();
+    if (!deliver) {
+      log.warn({ routine: name, adapter: target.adapter }, 'Routine has post_to but no channel delivery is available (channels not running?) — result not posted');
+      return;
+    }
+    try {
+      await deliver(target, text);
+    } catch (err) {
+      log.warn({ routine: name, adapter: target.adapter, errName: err instanceof Error ? err.name : typeof err }, 'Routine result delivery failed');
+    }
   }
 
   /**
@@ -414,6 +484,28 @@ export class RoutineManager {
       return false;
     }
 
+    // #353: timezone and post_to must be well-formed or the routine is rejected:
+    // firing at the wrong hour, or posting somewhere unintended, is worse than not loading.
+    if (r['timezone'] !== undefined && !isValidTimeZone(r['timezone'])) {
+      log.error({ routine: r['name'] }, 'Invalid timezone (need an IANA zone such as "America/Los_Angeles") — rejecting');
+      return false;
+    }
+    if (r['post_to'] !== undefined && !isValidPostTo(r['post_to'])) {
+      log.error({ routine: r['name'] }, 'Invalid post_to (need adapter and channel strings; channel = "direct" needs user) — rejecting');
+      return false;
+    }
+    if (r['created_by'] !== undefined && r['created_by'] !== 'zora') {
+      log.error({ routine: r['name'] }, 'Invalid created_by (only "zora" is recognised) — rejecting');
+      return false;
+    }
+    // #353: a routine Zora wrote is report-only and carries no grants. The tool
+    // enforces this when writing; refusing it here too means a hand-edit that
+    // keeps the mark can't quietly turn a chat-made routine into an "act" one.
+    if (r['created_by'] === 'zora' && (r['does'] !== 'notify' || r['grants'] !== undefined)) {
+      log.error({ routine: r['name'] }, 'Routine marked created_by = "zora" must be does = "notify" with no grants — rejecting');
+      return false;
+    }
+
     // Validate optional max_cost_tier if present
     if (r['max_cost_tier'] !== undefined) {
       const validTiers = ['free', 'included', 'metered', 'premium'];
@@ -468,4 +560,28 @@ export class RoutineManager {
   get watchedCount(): number {
     return this._watchedRoutines.size;
   }
+}
+
+/** #353: an IANA zone Intl (and so node-cron) understands. */
+export function isValidTimeZone(tz: unknown): tz is string {
+  if (typeof tz !== 'string' || tz.length === 0 || tz.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const POST_TO_ID_RE = /^[A-Za-z0-9._:@+-]{1,128}$/;
+
+/** #353: post_to = { adapter, channel, user? }; "direct" needs a user. */
+export function isValidPostTo(v: unknown): v is RoutinePostTo {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  const ok = (x: unknown) => typeof x === 'string' && POST_TO_ID_RE.test(x);
+  if (!ok(o['adapter']) || !ok(o['channel'])) return false;
+  if (o['user'] !== undefined && !ok(o['user'])) return false;
+  if (o['channel'] === 'direct' && o['user'] === undefined) return false;
+  return true;
 }
