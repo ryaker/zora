@@ -217,6 +217,9 @@ export const DRIFT_SAFE_READ_TOOLS = [
   // Zora is already sending to the person she is answering. Checked against
   // the card catalog; it can't send, write or reach anyone new.
   'show_card',
+  // #353: GET-only GitHub reads with the owner's login (github-tool.ts). Not
+  // a send: the path is checked against fixed read endpoints on one host.
+  'github_api',
 ] as const;
 
 export function isDriftSafeRead(tool: string, _input?: Record<string, unknown>): boolean {
@@ -282,4 +285,7 @@ export const NOTIFY_ROUTINE_TOOLS = [
   'graph_recall',
   'recall_context',
   'notify_user',
+  // #353: a report routine (e.g. the weekday repo update) reads GitHub. GET
+  // only, so it observes and never acts. Pinned to Zora's own server.
+  qualifyZoraToolName('github_api'),
 ] as const;

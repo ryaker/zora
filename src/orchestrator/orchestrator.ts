@@ -75,6 +75,7 @@ import { createSubagentTools } from '../tools/subagent-tool.js';
 import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { createShowCardTool } from '../tools/show-card-tool.js';
 import { createRoutineTools } from '../tools/routine-tools.js';
+import { createGithubTool } from '../tools/github-tool.js';
 import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
@@ -234,6 +235,8 @@ export class Orchestrator {
   private _routineManager: RoutineManager | null = null;
   /** #353: posts routine results to a channel; set by the daemon once channels are up. */
   private _routineDeliverer: RoutineDeliverer | undefined;
+  /** #353: one instance, so the token lookup is cached across tasks. */
+  private _githubTool: CustomToolDefinition | undefined;
 
   // Memory tools
   private _validationPipeline!: ValidationPipeline;
@@ -1389,6 +1392,7 @@ export class Orchestrator {
         ...customTools,
         ...(options.onReplyCard ? [createShowCardTool(options.onReplyCard)] : []),
         ...this._routineToolsFor(options, origin),
+        ...this._githubToolFor(origin),
       ],
       // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
       // parsed and then dropped: no provider ever received them.
@@ -1564,6 +1568,17 @@ export class Orchestrator {
       ...(options.replyTarget ? { replyTarget: options.replyTarget } : {}),
       ...(defaultTimezone ? { defaultTimezone } : {}),
     });
+  }
+
+  /**
+   * #353: authenticated GitHub reads (private repos), for the owner's own
+   * tasks and his routines' runs only: private code is his to read, not a
+   * teammate's or a delegated task's. GET-only; see github-tool.ts.
+   */
+  private _githubToolFor(origin: TaskOrigin): CustomToolDefinition[] {
+    if (!origin.ownerInstructed) return [];
+    this._githubTool ??= createGithubTool();
+    return [this._githubTool];
   }
 
   /**
