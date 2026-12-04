@@ -573,7 +573,7 @@ export function isValidTimeZone(tz: unknown): tz is string {
   }
 }
 
-const POST_TO_ID_RE = /^[A-Za-z0-9._:@+-]{1,128}$/;
+const POST_TO_ID_RE = /^[A-Za-z0-9._:@+=/-]{1,128}$/; // Slack ids, Signal base64 group ids
 
 /** #353: post_to = { adapter, channel, user? }; "direct" needs a user. */
 export function isValidPostTo(v: unknown): v is RoutinePostTo {
