@@ -1537,10 +1537,6 @@ export class Orchestrator {
   }
 
   /**
-   * #325: route refusals to a RepeatedBlockMonitor (the daemon supplies one
-   * when an owner is reachable). Hook-chain blocks are observed in boot().
-   */
-  /**
    * #353: how routine results reach a channel. Called by the daemon after the
    * channel adapters start; routines load at boot, earlier, and look this up
    * when they run.
@@ -1570,6 +1566,10 @@ export class Orchestrator {
     });
   }
 
+  /**
+   * #325: route refusals to a RepeatedBlockMonitor (the daemon supplies one
+   * when an owner is reachable). Hook-chain blocks are observed in boot().
+   */
   setRepeatedBlockMonitor(monitor: RepeatedBlockMonitor): void {
     this._blockMonitor = monitor;
   }
