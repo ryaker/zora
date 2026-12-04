@@ -46,6 +46,8 @@ interface TaskSubmittable {
     onReplyCard?: (card: ReplyCard) => void;
     /** #338: images the sender attached. */
     images?: ImageInput[];
+    /** #353: this conversation, for routines Zora creates in it. */
+    replyTarget?: { adapter: string; channel: string; user?: string };
   }): Promise<string>;
   /** #325: kill switch. Optional so test doubles need not implement it. */
   halt?(by: string, reason?: string): Promise<{ state?: { persisted?: boolean }; cancelled: string[] }>;
@@ -365,6 +367,11 @@ export class ChannelManager {
         },
         // #329: only a channel that can show a card is offered show_card.
         ...(adapter.sendCard ? { onReplyCard: (c: ReplyCard) => { card = c; } } : {}),
+        // #353: where a routine made in this conversation posts its results.
+        // From the adapter and the message envelope, never from content.
+        ...(isTeamAdapter(adapter.name) ? {} : {
+          replyTarget: { adapter: adapter.name, channel: channelId, user: msg.from.phoneNumber },
+        }),
       });
 
       // #306: remember the exchange only once a task ran and produced a reply.

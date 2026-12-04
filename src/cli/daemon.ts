@@ -466,6 +466,14 @@ async function main() {
             .filter((u) => u.role === 'trusted_admin')
             .flatMap((u) => channelManager!.getAdapters().map((a) => ({ adapter: a.name, id: u.phone })));
       ownerNotifier = new OwnerNotifier(approvers, () => channelManager!.getAdapters());
+      // #353: routines with post_to deliver here, as Zora herself. The target
+      // is fixed in the routine file, so there is no send to approve.
+      orchestrator.setRoutineDeliverer(async (target, text) => {
+        const adapter = channelManager!.getAdapter(target.adapter);
+        if (!adapter) throw new Error(`no ${target.adapter} adapter is running`);
+        const to = { type: target.adapter, phoneNumber: target.user ?? '', isLinkedDevice: false };
+        await adapter.send(to, target.channel, text);
+      });
       if (approvalQueue.isEnabled()) {
         approvalBridge = new ChannelApprovalBridge(approvalQueue, approvers, () => channelManager!.getAdapters());
         channelManager.setApprovalBridge(approvalBridge);

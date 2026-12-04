@@ -323,6 +323,32 @@ End-of-day summary:
 
 Add `does = "notify"` to `[routine]` for a routine that only observes and reports. It can read files and search memory, but it cannot run shell commands, write or edit files, fetch from the network, save memory, or spawn subagents. The restriction is enforced by the job's capability token before the policy engine runs, so the prompt cannot talk its way around it. `does = "act"` (the default) is unchanged. Any other value rejects the routine at load, so a typo never silently gives it full access.
 
+#### Asking Zora to schedule a job: `create_routine`
+
+You don't have to write the file yourself. Ask Zora in a conversation ("every weekday at 8 AM Pacific, post a repo update here") and she creates the routine with her `create_routine` tool. It is scheduled at once, with no restart, and saved under `~/.zora/routines/` so it survives restarts. She can also `list_routines` and `stop_routine`.
+
+A routine Zora makes this way:
+
+- is report-only (`does = "notify"`) and carries no grants, and is marked `created_by = "zora"`. A file with that mark that claims more is rejected at load;
+- posts each run's result, or a short note if a run fails, back to the conversation it was made in (`[routine.post_to]`, taken from the channel, not from the model);
+- runs at most a few times an hour (fixed minutes only) and in the time zone you name (`timezone = "America/Los_Angeles"`);
+- never replaces or stops a routine you wrote by hand. To give one more than reporting, remove `created_by` and add what it needs.
+
+Only you (the owner role, or the CLI and dashboard) get these tools; teammates, delegated tasks and routine runs do not.
+
+`post_to` and `timezone` work in hand-written routines too:
+
+```toml
+[routine]
+name = "weekday-repo-update"
+schedule = "0 8 * * 1-5"
+timezone = "America/Los_Angeles"
+
+[routine.post_to]
+adapter = "slack"
+channel = "C0123456789"   # or channel = "direct" with user = "U…" for a DM
+```
+
 #### Pre-approving pushes: `[[routine.grants]]`
 
 A routine that pushes to git normally asks for approval on every push. To pre-approve a narrow scope, add a grant. Only `git_push` is supported, and it needs both `branches` and `remotes`:

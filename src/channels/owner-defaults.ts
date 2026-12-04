@@ -39,6 +39,10 @@ const ZORA_TOOLS = [
   'browser_scroll', 'browser_back', 'browser_screenshot', 'browser_close',
   // Local speech-to-text, inside [filesystem] allowed_paths.
   'transcribe_audio',
+  // #353: Zora's own scheduled jobs. Offered only on the owner's own tasks
+  // (Orchestrator._routineToolsFor), report-only, and they post back only to
+  // the conversation they were made in.
+  'create_routine', 'list_routines', 'stop_routine',
 ];
 
 export const OWNER_DEFAULT_TOOLS: readonly string[] = [

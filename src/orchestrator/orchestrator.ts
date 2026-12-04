@@ -74,6 +74,8 @@ import type { AcquireOptions } from '../skills/skill-acquirer.js';
 import { createSubagentTools } from '../tools/subagent-tool.js';
 import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { createShowCardTool } from '../tools/show-card-tool.js';
+import { createRoutineTools } from '../tools/routine-tools.js';
+import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
 import { createBrowserTools } from '../tools/browser/browser-tools.js';
@@ -91,7 +93,7 @@ import { sanitizeInput, sanitizeToolOutput } from '../security/prompt-defense.js
 import { ApprovalQueue, approvalConfigFrom } from '../core/approval-queue.js';
 import { createCapabilityToken, enforceCapability } from '../security/capability-tokens.js';
 import type { ActionGrant } from '../security/action-grants.js';
-import type { WorkerCapabilityToken, ImageInput } from '../types.js';
+import type { WorkerCapabilityToken, ImageInput, RoutinePostTo } from '../types.js';
 import { IntegrityGuardian } from '../security/integrity-guardian.js';
 import { SecretsManager } from '../security/secrets-manager.js';
 import { createLogger, initLogger } from '../utils/logger.js';
@@ -181,6 +183,14 @@ export interface SubmitTaskOptions {
    * than letting a missing channelContext read as "the owner asked".
    */
   origin?: TaskOrigin;
+  /**
+   * #353: the conversation this task answers (adapter, channel, sender), set by
+   * ChannelManager. A routine Zora creates here posts its results back to it.
+   * Never taken from model input.
+   */
+  replyTarget?: RoutinePostTo;
+  /** #353: set by RoutineManager's submitter: a routine run is not offered routine tools. */
+  routineRun?: boolean;
 }
 
 export class Orchestrator {
@@ -222,6 +232,8 @@ export class Orchestrator {
   // Background systems
   private _heartbeatSystem: HeartbeatSystem | null = null;
   private _routineManager: RoutineManager | null = null;
+  /** #353: posts routine results to a channel; set by the daemon once channels are up. */
+  private _routineDeliverer: RoutineDeliverer | undefined;
 
   // Memory tools
   private _validationPipeline!: ValidationPipeline;
@@ -800,8 +812,11 @@ export class Orchestrator {
           maxCostTier: opts.maxCostTier,
           toolAllowlist: opts.toolAllowlist,
           grants: opts.grants,
+          routineRun: true,
         }),
         this._baseDir,
+        undefined,
+        () => this._routineDeliverer,
       );
       await this._routineManager.init();
     }
@@ -1370,7 +1385,11 @@ export class Orchestrator {
       errorBudget,
       // #329: show_card is per task (its card belongs to this task's reply),
       // so it is added here rather than to the boot-time set.
-      customTools: options.onReplyCard ? [...customTools, createShowCardTool(options.onReplyCard)] : customTools,
+      customTools: [
+        ...customTools,
+        ...(options.onReplyCard ? [createShowCardTool(options.onReplyCard)] : []),
+        ...this._routineToolsFor(options, origin),
+      ],
       // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
       // parsed and then dropped: no provider ever received them.
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
@@ -1515,6 +1534,36 @@ export class Orchestrator {
     const state = this._haltSwitch.resume(by);
     await this._auditHaltSwitch('resume', by, {});
     return state;
+  }
+
+  /**
+   * #353: how routine results reach a channel. Called by the daemon after the
+   * channel adapters start; routines load at boot, earlier, and look this up
+   * when they run.
+   */
+  setRoutineDeliverer(deliver: RoutineDeliverer): void {
+    this._routineDeliverer = deliver;
+  }
+
+  /**
+   * #353: create/list/stop routine tools, only for a task the owner started
+   * (owner role in a channel, or CLI/dashboard), never for a routine run, a
+   * teammate's or a delegated task. Per task, because a routine made in a
+   * conversation posts back to that conversation.
+   */
+  private _routineToolsFor(options: SubmitTaskOptions, origin: TaskOrigin): CustomToolDefinition[] {
+    if (!this._routineManager || options.routineRun || !origin.ownerInstructed) return [];
+    let defaultTimezone: string | undefined;
+    try {
+      defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      defaultTimezone = undefined;
+    }
+    return createRoutineTools({
+      manager: this._routineManager,
+      ...(options.replyTarget ? { replyTarget: options.replyTarget } : {}),
+      ...(defaultTimezone ? { defaultTimezone } : {}),
+    });
   }
 
   /**

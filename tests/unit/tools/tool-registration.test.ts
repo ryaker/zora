@@ -55,6 +55,10 @@ const NOT_REGISTERED: { fn: string; rationale: string }[] = [
     fn: 'createShowCardTool',
     rationale: '#329: built per task in submitTask(), only when the channel can show a card, because its card belongs to that one task\'s reply. Registering it at boot would offer it where no card can be shown.',
   },
+  {
+    fn: 'createRoutineTools',
+    rationale: '#353: built per task in submitTask(), only for a task the owner started, because a routine made in a conversation posts back to that conversation. Registering it at boot would offer it to teammates, delegated tasks and routine runs.',
+  },
 ];
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -307,6 +311,37 @@ describe('#329 show_card is per task', () => {
       const names = provider.executeCalls.map(t => (t.customTools ?? []).map(c => c.name));
       expect(names[0]).not.toContain('show_card');
       expect(names[1]).toContain('show_card');
+    } finally {
+      await orchestrator.shutdown().catch(() => { /* teardown is not under test */ });
+      await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => { /* temp dir */ });
+    }
+  });
+});
+
+describe('#353 routine tools are per task, owner only', () => {
+  it('are offered to the owner, not to a teammate, a delegated task or a routine run', async () => {
+    const { RoutineManager } = await import('../../../src/routines/routine-manager.js');
+    const { DELEGATED_ORIGIN } = await import('../../../src/memory/memory-provenance.js');
+    const baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'zora-routine-tools-'));
+    const config = structuredClone(DEFAULT_CONFIG);
+    config.agent.log_level = 'error';
+    config.agent.workspace = path.join(baseDir, 'workspace');
+    const provider = new MockProvider({ name: 'primary', rank: 1 });
+    const orchestrator = new Orchestrator({ config, policy: testPolicy, providers: [provider], baseDir, skipChannels: true });
+    try {
+      await orchestrator.boot();
+      // skipChannels leaves no RoutineManager; give it one as the daemon would.
+      (orchestrator as unknown as { _routineManager: unknown })._routineManager = new RoutineManager(async () => '', baseDir);
+      await orchestrator.submitTask({ prompt: 'owner via CLI' });
+      await orchestrator.submitTask({ prompt: 'delegated', origin: DELEGATED_ORIGIN });
+      await orchestrator.submitTask({ prompt: 'routine run', routineRun: true });
+      await orchestrator.submitTask({
+        prompt: 'teammate',
+        channelContext: { capability: { senderPhone: 'U2', channelId: 'C1', role: 'trusted_user', allowedTools: ['Read'], destructiveOpsAllowed: false, actionBudget: 10 } },
+      });
+      const names = provider.executeCalls.map(t => (t.customTools ?? []).map(c => c.name));
+      expect(names[0]).toEqual(expect.arrayContaining(['create_routine', 'list_routines', 'stop_routine']));
+      for (const n of names.slice(1)) expect(n).not.toContain('create_routine');
     } finally {
       await orchestrator.shutdown().catch(() => { /* teardown is not under test */ });
       await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => { /* temp dir */ });
