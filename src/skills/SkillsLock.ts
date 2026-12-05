@@ -92,6 +92,25 @@ export class SkillsLock {
     ctor._writeQueues.set(this._lockPath, next.catch(() => {}));
     await next;
   }
+
+  /**
+   * #357: drop entries (retired skills), on the same per-path queue as
+   * update() so a concurrent update is not overwritten.
+   */
+  async remove(names: string[]): Promise<void> {
+    const ctor = this.constructor as typeof SkillsLock & {
+      _writeQueues?: Map<string, Promise<void>>;
+    };
+    ctor._writeQueues ??= new Map<string, Promise<void>>();
+    const previous = ctor._writeQueues.get(this._lockPath) ?? Promise.resolve();
+    const next = previous.then(async () => {
+      const data = await this.load();
+      for (const n of names) delete data[n];
+      await this.save(data);
+    });
+    ctor._writeQueues.set(this._lockPath, next.catch(() => {}));
+    await next;
+  }
 }
 
 // ─── Utility ──────────────────────────────────────────────────────────

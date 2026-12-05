@@ -323,6 +323,10 @@ End-of-day summary:
 
 Add `does = "notify"` to `[routine]` for a routine that only observes and reports. It can read files and search memory, but it cannot run shell commands, write or edit files, fetch from the network, save memory, or spawn subagents. The restriction is enforced by the job's capability token before the policy engine runs, so the prompt cannot talk its way around it. `does = "act"` (the default) is unchanged. Any other value rejects the routine at load, so a typo never silently gives it full access.
 
+#### Kill dates: `expires`
+
+Any routine can set `expires = "2027-03-31"` (the end of that day, UTC) or a full ISO time. After it the routine stops running. A routine you wrote stays where it is, just not loaded; one Zora made is moved to `~/.zora/routines/expired/`. A value that isn't a date rejects the routine, so a typo can't make a "stop in March" job run forever.
+
 #### Asking Zora to schedule a job: `create_routine`
 
 You don't have to write the file yourself. Ask Zora in a conversation ("every weekday at 8 AM Pacific, post a repo update here") and she creates the routine with her `create_routine` tool. It is scheduled at once, with no restart, and saved under `~/.zora/routines/` so it survives restarts. She can also `list_routines` and `stop_routine`.
@@ -332,7 +336,8 @@ A routine Zora makes this way:
 - is report-only (`does = "notify"`) and carries no grants, and is marked `created_by = "zora"`. A file with that mark that claims more is rejected at load;
 - posts each run's result, or a short note if a run fails, back to the conversation it was made in (`[routine.post_to]`, taken from the channel, not from the model);
 - runs at most a few times an hour (fixed minutes only) and in the time zone you name (`timezone = "America/Los_Angeles"`);
-- never replaces or stops a routine you wrote by hand. To give one more than reporting, remove `created_by` and add what it needs.
+- never replaces or stops a routine you wrote by hand. To give one more than reporting, remove `created_by` and add what it needs;
+- stops on its own after 90 days (`expires = "YYYY-MM-DD"`; she can pick 1 to 365 days). Asking for it again renews it. An expired one is moved to `~/.zora/routines/expired/`, not deleted (#357).
 
 Only you (the owner role, or the CLI and dashboard) get these tools; teammates, delegated tasks and routine runs do not.
 

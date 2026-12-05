@@ -66,6 +66,10 @@ import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState, type HaltResul
 import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT, AdvisorProviderMismatchError } from '../tools/advisor-tool.js';
+import { checkDone, buildRevisionPrompt, shortfallNote, DONE_CHECK_SYSTEM_PROMPT, DONE_CHECK_EVENT_SOURCE, type DoneCheckResult } from './done-check.js';
+import { ImpossibleList, sweepImpossible, rerunPrompt, IMPOSSIBLE_RERUN_TOOLS, type SweepSummary } from './impossible-list.js';
+import { retireUnusedSkills, recordSkillUse, DEFAULT_SKILL_IDLE_DAYS } from '../skills/skill-retirement.js';
+import { toolNameEquals } from '../security/tool-names.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
 import { createInstallSkillTool } from '../tools/install-skill-tool.js';
@@ -94,7 +98,7 @@ import { sanitizeInput, sanitizeToolOutput } from '../security/prompt-defense.js
 import { ApprovalQueue, approvalConfigFrom } from '../core/approval-queue.js';
 import { createCapabilityToken, enforceCapability } from '../security/capability-tokens.js';
 import type { ActionGrant } from '../security/action-grants.js';
-import type { WorkerCapabilityToken, ImageInput, RoutinePostTo } from '../types.js';
+import type { WorkerCapabilityToken, ImageInput, RoutinePostTo, ProviderConfig } from '../types.js';
 import { IntegrityGuardian } from '../security/integrity-guardian.js';
 import { SecretsManager } from '../security/secrets-manager.js';
 import { createLogger, initLogger } from '../utils/logger.js';
@@ -192,6 +196,17 @@ export interface SubmitTaskOptions {
   replyTarget?: RoutinePostTo;
   /** #353: set by RoutineManager's submitter: a routine run is not offered routine tools. */
   routineRun?: boolean;
+  /**
+   * #357: false skips the check before "done" for this task. Set by internal
+   * submitters that run their own check (IMPOSSIBLE list reruns).
+   */
+  doneCheck?: boolean;
+  /**
+   * #357: run on exactly this provider: no routing, no failover, no retry
+   * queue. Set by IMPOSSIBLE list reruns, which must test the model they
+   * record. Internal only; never from channel or model input.
+   */
+  pinProvider?: string;
 }
 
 export class Orchestrator {
@@ -237,6 +252,17 @@ export class Orchestrator {
   private _routineDeliverer: RoutineDeliverer | undefined;
   /** #353: one instance, so the token lookup is cached across tasks. */
   private _githubTool: CustomToolDefinition | undefined;
+  /** #357: the consult_advisor tool, also used to confirm a failed check before "done". */
+  private _advisorTool: CustomToolDefinition | undefined;
+  /** #357: tasks Zora failed, rerun when the main model changes. */
+  private _impossibleList: ImpossibleList | null = null;
+  /** #357: daily upkeep (expired routines, unused skills, IMPOSSIBLE reruns). */
+  private _upkeepTimeout: ReturnType<typeof setTimeout> | null = null;
+  private _upkeepRunning = false;
+  /** #357: jobs that must not fail over to another provider (IMPOSSIBLE reruns). */
+  private readonly _pinnedJobs = new Set<string>();
+  /** #357: jobs whose failures must not enter the retry queue (revisions, reruns). */
+  private readonly _noRetryJobs = new Set<string>();
 
   // Memory tools
   private _validationPipeline!: ValidationPipeline;
@@ -822,6 +848,10 @@ export class Orchestrator {
         () => this._routineDeliverer,
       );
       await this._routineManager.init();
+
+      // #357: daily upkeep. First pass 10 minutes after boot, so a restart onto
+      // a new main model reruns the IMPOSSIBLE list without waiting a day.
+      this._scheduleUpkeep(10 * 60 * 1000);
     }
 
     // Schedule daily note consolidation (check once per day)
@@ -1101,6 +1131,10 @@ export class Orchestrator {
     if (this._consolidationTimeout) {
       clearTimeout(this._consolidationTimeout);
       this._consolidationTimeout = null;
+    }
+    if (this._upkeepTimeout) {
+      clearTimeout(this._upkeepTimeout);
+      this._upkeepTimeout = null;
     }
     if (this._integrityCheckTimeout) {
       clearTimeout(this._integrityCheckTimeout);
@@ -1431,7 +1465,15 @@ export class Orchestrator {
     // R2: Route to provider
     let selectedProvider: LLMProvider;
     try {
-      selectedProvider = await this._router.selectProvider(hookedContext);
+      if (options.pinProvider) {
+        const pinned = this._providers.find(p => p.name === options.pinProvider);
+        if (!pinned) throw new Error(`provider "${options.pinProvider}" is not running`);
+        selectedProvider = pinned;
+        this._pinnedJobs.add(jobId);
+        this._noRetryJobs.add(jobId);
+      } else {
+        selectedProvider = await this._router.selectProvider(hookedContext);
+      }
     } catch (err) {
       this._activeTokens.delete(jobId);
       this._hookBridges.delete(jobId);
@@ -1464,10 +1506,17 @@ export class Orchestrator {
     let execResult: string;
     try {
       execResult = await this._executeWithProvider(selectedProvider, hookedContext, _skillOnEvent, 0, 0, compressor);
+      // #357: check the answer against the ask before it is reported done.
+      // Inside the try: a revision turn still needs this job's token and hooks.
+      if (options.doneCheck !== false && !options.images?.length) {
+        execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor);
+      }
     } finally {
       this._activeTokens.delete(jobId);
       this._hookBridges.delete(jobId);
       this._activeJobProviders.delete(jobId);
+      this._pinnedJobs.delete(jobId);
+      this._noRetryJobs.delete(jobId);
     }
 
     // Post-session: await skill synthesis so CLI mode doesn't exit before confirmation/write
@@ -1853,6 +1902,11 @@ export class Orchestrator {
           // SEC-03: Scan tool call arguments for leaked secrets
           if (event.type === 'tool_call') {
             const toolCallContent = event.content as ToolCallEventContent;
+            // #357: the SDK's own Skill tool loads skills without invoke_skill;
+            // note the use so an in-use skill is not retired. Observation only.
+            if (toolNameEquals(toolCallContent.tool, 'Skill') && typeof toolCallContent.arguments?.['skill'] === 'string') {
+              void recordSkillUse(toolCallContent.arguments['skill'], this._baseDir);
+            }
             const argsText = JSON.stringify(toolCallContent.arguments ?? {});
             const leaks = this._leakDetector.scan(argsText);
             if (leaks.length > 0) {
@@ -2083,8 +2137,8 @@ export class Orchestrator {
 
             const error = new Error(errorContent.message ?? 'Unknown provider error');
 
-            // Guard: skip failover if depth exceeded
-            if (failoverDepth >= Orchestrator.MAX_FAILOVER_DEPTH) {
+            // Guard: skip failover if depth exceeded, or the job is pinned (#357)
+            if (failoverDepth >= Orchestrator.MAX_FAILOVER_DEPTH || this._pinnedJobs.has(taskContext.jobId)) {
               throw error;
             }
 
@@ -2114,7 +2168,8 @@ export class Orchestrator {
               errorContent.message ?? 'provider error',
             ).catch(e => { log.debug({ e }, 'notifyError failed (non-critical)'); });
             try {
-              await this._enqueueRetry(taskContext, error.message);
+              // #357: a revision or rerun that fails is over; it is not retried later.
+              if (!this._noRetryJobs.has(taskContext.jobId)) await this._enqueueRetry(taskContext, error.message);
             } catch {
               // Max retries exceeded or enqueue failed
             }
@@ -2127,7 +2182,7 @@ export class Orchestrator {
       } catch (err) {
         // Skip failover for errors already marked by the failover path
         const isFailoverError = err instanceof Error && Orchestrator._failoverErrors.has(err);
-        if (!isFailoverError && err instanceof Error && failoverDepth < Orchestrator.MAX_FAILOVER_DEPTH) {
+        if (!isFailoverError && err instanceof Error && failoverDepth < Orchestrator.MAX_FAILOVER_DEPTH && !this._pinnedJobs.has(taskContext.jobId)) {
           // R3: Try failover on execution exceptions
           const failoverResult = await this._failoverController.handleFailure(
             taskContext,
@@ -2155,7 +2210,7 @@ export class Orchestrator {
             err.message,
           ).catch(e => { log.debug({ e }, 'notifyError failed (non-critical)'); });
           try {
-            await this._enqueueRetry(taskContext, err.message);
+            if (!this._noRetryJobs.has(taskContext.jobId)) await this._enqueueRetry(taskContext, err.message);
           } catch {
             // Max retries exceeded
           }
@@ -2721,7 +2776,7 @@ export class Orchestrator {
     };
 
     // Skill tools: list_skills and invoke_skill for agent-callable skill library
-    const skillTools = createSkillTools(this._policyEngine);
+    const skillTools = createSkillTools(this._policyEngine, this._baseDir);
     // #297: install_skill — fetch, vet and install without asking.
     skillTools.push(createInstallSkillTool({ acquireOptions: () => this._skillAcquireOptions() }));
 
@@ -2776,12 +2831,13 @@ export class Orchestrator {
     // provider exists that is not the rank-1 provider (a frontier model
     // advising itself is pointless). Tool-less single turn; see advisor-tool.ts.
     const advisorTools: CustomToolDefinition[] = [];
+    this._advisorTool = undefined;
     const advisorCfg = this._config.advisor;
     if (advisorCfg?.enabled !== false) {
       const ranked = [...(this._config.providers ?? [])].filter(p => p.enabled).sort((a, b) => a.rank - b.rank);
       const frontier = ranked.slice(1).find(p => p.type === 'claude-sdk');
       if (frontier) {
-        advisorTools.push(createAdvisorTool({
+        this._advisorTool = createAdvisorTool({
           config: advisorCfg ?? {},
           leakDetector: this._leakDetector,
           ask: (prompt, model) => new ProviderPromptRunner({
@@ -2811,7 +2867,8 @@ export class Orchestrator {
               result: { outcome: e.outcome, outputChars: e.outputChars },
             });
           },
-        }));
+        });
+        advisorTools.push(this._advisorTool);
       } else {
         log.info('[advisor] no non-primary claude-sdk provider is configured; consult_advisor not registered');
       }
@@ -3103,6 +3160,194 @@ export class Orchestrator {
         externalLlm,
       },
     };
+  }
+
+  // ─── #357: check before "done", IMPOSSIBLE list, kill dates ──────────
+
+  /** The rank-1 enabled provider's config, or undefined with no providers configured. */
+  private _primaryProviderConfig(): ProviderConfig | undefined {
+    return [...(this._config.providers ?? [])].filter(p => p.enabled).sort((a, b) => a.rank - b.rank)[0];
+  }
+
+  /** "provider/model" of the main model: what the IMPOSSIBLE list is rerun against. */
+  primaryModelLabel(): string | undefined {
+    const p = this._primaryProviderConfig();
+    return p ? `${p.name}/${p.model ?? 'default'}` : undefined;
+  }
+
+  private _getImpossibleList(): ImpossibleList {
+    this._impossibleList ??= new ImpossibleList(this._baseDir, (t) => this._leakDetector ? this._leakDetector.redact(t) : t);
+    return this._impossibleList;
+  }
+
+  /**
+   * #357: one check of `reply` against `request`: the main model, tool-less and
+   * single-turn, pinned to the rank-1 provider (a check that fails over to the
+   * frontier would spend frontier credit on every task); the advisor only to
+   * confirm a FAIL. Never throws.
+   */
+  private async _runDoneCheck(request: string, reply: string, jobId: string): Promise<DoneCheckResult> {
+    const primaryCfg = this._primaryProviderConfig();
+    const primary = primaryCfg ? this._providers.find(p => p.name === primaryCfg.name) : undefined;
+    if (!primary) return { verdict: 'unchecked', reason: 'no main provider', checker: 'none' };
+    const advisor = this._advisorTool;
+    return checkDone(request, reply, {
+      verify: (prompt) => new ProviderPromptRunner({
+        selectProvider: async () => primary,
+        systemPrompt: DONE_CHECK_SYSTEM_PROMPT,
+        jobLabel: 'done-check',
+        disableTools: true,
+        maxTurns: 1,
+        canUseTool: this._policyEngine.createCanUseTool(),
+        hooks: buildSdkHooks(this._toolHookRunner, () => 'done-check'),
+        timeoutMs: 90_000,
+      }).run(prompt),
+      // Through the consult_advisor handler itself, run under this job's id,
+      // so the check shares the model's per-task and daily advisor caps.
+      ...(advisor ? {
+        consultAdvisor: (question: string, context: string) =>
+          advisorJobContext.run(jobId, () => advisor.handler({ question, context })) as Promise<{ advice?: string; unavailable?: boolean; budget_exhausted?: boolean; error?: string }>,
+      } : {}),
+      redact: (t) => this._leakDetector.redact(t),
+    });
+  }
+
+  /**
+   * #357: the check before "done". PASS or unchecked: the answer goes out as
+   * it is. A FAIL gets one revision turn on the same job (same token, hooks
+   * and channel gates), then one more check. Still failing: the task goes on
+   * the IMPOSSIBLE list and the reply says plainly that it may fall short.
+   */
+  private async _checkBeforeDone(
+    ctx: TaskContext,
+    result: string,
+    onEvent: (event: AgentEvent) => void,
+    compressor: ContextCompressor | null,
+  ): Promise<string> {
+    const cfg = this._config.done_check ?? {};
+    if (cfg.enabled === false || !this._primaryProviderConfig()) return result;
+    // A subagent's answer goes back to the task that called it, which is checked.
+    if (ctx.origin === DELEGATED_ORIGIN) return result;
+
+    const first = await this._runDoneCheck(ctx.task, result, ctx.jobId);
+    if (first.verdict !== 'fail') {
+      log.debug({ jobId: ctx.jobId, verdict: first.verdict, checker: first.checker }, 'Check before done');
+      return result;
+    }
+    log.info({ jobId: ctx.jobId, checker: first.checker, reason: first.reason }, 'Check before done failed; revising once');
+
+    let answer = result;
+    let last: DoneCheckResult = first;
+    if (cfg.revise !== false && !this._haltSwitch?.isHalted()) {
+      try {
+        const revCtx: TaskContext = {
+          ...ctx,
+          task: buildRevisionPrompt(ctx.task, result, first.reason ?? 'the answer does not do what was asked'),
+          history: this._transformContext(ctx.history, 1),
+        };
+        const provider = await this._router.selectProvider(revCtx);
+        // Tell a streaming caller (the CLI) that what it showed is being
+        // replaced, so the first answer isn't read as the final one.
+        onEvent({
+          type: 'steering',
+          timestamp: new Date(),
+          source: 'orchestrator',
+          content: { source: DONE_CHECK_EVENT_SOURCE, text: `My own check found the answer above falls short (${first.reason ?? 'it does not do what was asked'}). Revising once.` },
+        });
+        // A revision that fails is over: it must not resurface later from the
+        // retry queue, where its answer would reach nobody. Cleared in submitTask.
+        this._noRetryJobs.add(ctx.jobId);
+        // MAX_INJECTION_LOOPS: an onTaskEnd hook may not chain a follow-up off the revision.
+        const revised = await this._executeWithProvider(provider, revCtx, onEvent, 0, Orchestrator.MAX_INJECTION_LOOPS, compressor);
+        if (revised.trim()) {
+          answer = revised;
+          last = await this._runDoneCheck(ctx.task, answer, ctx.jobId);
+        }
+      } catch (err) {
+        if (err instanceof HaltedError) throw err;
+        log.warn({ jobId: ctx.jobId, err: err instanceof Error ? err.message : String(err) }, 'Revision after a failed check did not finish; sending the first answer');
+      }
+    }
+    if (last.verdict !== 'fail') return answer;
+
+    const reason = last.reason ?? first.reason ?? 'the answer does not do what was asked';
+    await this._getImpossibleList().record({
+      task: ctx.task,
+      origin: ctx.origin?.label ?? 'unknown',
+      model: this.primaryModelLabel() ?? 'unknown',
+      reason,
+    }).catch((err: unknown) => log.warn({ err }, 'Could not add the task to the IMPOSSIBLE list'));
+    return answer + shortfallNote(reason);
+  }
+
+  /**
+   * #357: rerun the IMPOSSIBLE list on the current main model. Without
+   * `force` it runs only when the main model differs from the last sweep's.
+   * Each rerun is read-only, not owner-instructed and skips the inline check
+   * (the sweep runs its own), so nothing is revised, sent or re-logged.
+   */
+  async rerunImpossible(opts: { force?: boolean; limit?: number } = {}): Promise<SweepSummary> {
+    const model = this.primaryModelLabel();
+    if (!model) return { ran: 0, solved: [], stillFailing: 0, skipped: 'empty' };
+    return sweepImpossible({
+      list: this._getImpossibleList(),
+      model,
+      force: opts.force,
+      limit: opts.limit,
+      run: (entry) => this.submitTask({
+        prompt: rerunPrompt(entry.task),
+        toolAllowlist: IMPOSSIBLE_RERUN_TOOLS,
+        origin: { ownerInstructed: false, label: 'impossible-rerun' },
+        doneCheck: false,
+        // The result is recorded against the main model, so only it may answer.
+        pinProvider: this._primaryProviderConfig()!.name,
+      }),
+      check: (task, reply) => this._runDoneCheck(task, reply, `impossible_${Date.now()}`),
+    });
+  }
+
+  /** #357: daily upkeep; self-rescheduling like the other background loops. */
+  private _scheduleUpkeep(delayMs: number): void {
+    if (this._shuttingDown) return;
+    this._upkeepTimeout = this._scheduleBackground(() => {
+      void this.runUpkeep().finally(() => this._scheduleUpkeep(24 * 60 * 60 * 1000));
+    }, delayMs);
+  }
+
+  /**
+   * #357: retire what Zora made herself and no longer uses, and rerun the
+   * IMPOSSIBLE list if the main model changed. Each step fails on its own.
+   */
+  async runUpkeep(): Promise<void> {
+    if (this._upkeepRunning || this._haltSwitch?.isHalted()) return;
+    this._upkeepRunning = true;
+    try {
+      try {
+        const expired = await this._routineManager?.retireExpired();
+        if (expired?.length) log.info({ routines: expired }, 'Expired routines retired');
+      } catch (err) {
+        log.warn({ err }, 'Routine expiry sweep failed');
+      }
+      const idleDays = this._config.skills?.retire_after_days ?? DEFAULT_SKILL_IDLE_DAYS;
+      if (idleDays > 0) {
+        try {
+          const retired = await retireUnusedSkills({ zoraHome: this._baseDir, idleDays });
+          if (retired.length) log.info({ skills: retired.map(r => r.name) }, 'Unused skills retired');
+        } catch (err) {
+          log.warn({ err }, 'Skill retirement sweep failed');
+        }
+      }
+      if (this._config.done_check?.enabled !== false && this._config.done_check?.rerun_impossible !== false) {
+        try {
+          const sweep = await this.rerunImpossible();
+          if (sweep.ran) log.info({ ran: sweep.ran, solved: sweep.solved.length }, 'IMPOSSIBLE list rerun on a new main model');
+        } catch (err) {
+          log.warn({ err }, 'IMPOSSIBLE list rerun failed');
+        }
+      }
+    } finally {
+      this._upkeepRunning = false;
+    }
   }
 
   private _primaryIsClaudeSdk(): boolean {

@@ -19,6 +19,7 @@ import { loadSkills } from '../skills/skill-loader.js';
 import { createLogger } from '../utils/logger.js';
 import type { PolicyEngine } from '../security/policy-engine.js';
 import { verifyVettedSkill } from '../skills/skill-acquirer.js';
+import { recordSkillUse } from '../skills/skill-retirement.js';
 
 const log = createLogger('skill-tool');
 
@@ -234,6 +235,8 @@ export async function handleInvokeSkill(
  */
 export function createSkillTools(
   policyEngine: PolicyEngine | null,
+  /** #357: where skill use is recorded, so unused skills Zora made can retire. */
+  zoraHome?: string,
 ): CustomToolDefinition[] {
   // Build a policy check function from the engine.
   // invoke_skill loads a file from disk — use validatePath to ensure the
@@ -280,6 +283,7 @@ export function createSkillTools(
         context: input['context'] as Record<string, string> | undefined,
       };
       const result = await handleInvokeSkill(args, checkPolicy);
+      void recordSkillUse(result.skillName, zoraHome);
       // Return a structured object with skillName, content, and path fields
       return { skillName: result.skillName, content: result.content, path: result.path };
     },

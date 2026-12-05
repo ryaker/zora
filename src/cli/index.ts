@@ -40,6 +40,8 @@ import { registerHookCommands } from './hook-commands.js';
 import { registerInitCommand } from './init-command.js';
 import { registerSecretCommands } from './secret-commands.js';
 import { registerRoutineCommands } from './routine-commands.js';
+import { registerImpossibleCommands } from './impossible-commands.js';
+import { SHORTFALL_MARK, DONE_CHECK_EVENT_SOURCE } from '../orchestrator/done-check.js';
 import { registerSecurityCommands } from './security-commands.js';
 import { registerBrowserCommands } from './browser-commands.js';
 import { runDoctorChecks } from './doctor.js';
@@ -244,6 +246,12 @@ program
             case 'error':
               log.error({ message: (event.content as { message: string }).message }, 'Task error');
               break;
+            case 'steering': {
+              // #357: the check before "done" is replacing the answer shown above.
+              const c = event.content as { source?: string; text?: string };
+              if (c.source === DONE_CHECK_EVENT_SOURCE && c.text) console.log(`\n\x1b[33m── ${c.text} ──\x1b[0m\n`);
+              break;
+            }
           }
         },
       });
@@ -255,6 +263,10 @@ program
       // Only print final result if we didn't already stream it
       if (result && !streamedText) {
         console.log('\n' + result);
+      } else if (result) {
+        // #357: the shortfall note is added after streaming; print it.
+        const at = result.indexOf(SHORTFALL_MARK);
+        if (at >= 0) console.log(result.slice(at));
       }
     } catch (err) {
       log.error({ err }, 'Task failed');
@@ -613,6 +625,22 @@ registerHookCommands(program, configDir);
 registerInitCommand(program);
 registerSecretCommands(program);
 registerRoutineCommands(program);
+// #357: boots like `ask` (no channels, no cron) to rerun the list once.
+registerImpossibleCommands(program, async () => {
+  delete process.env['CLAUDECODE'];
+  delete process.env['CLAUDE_CODE_ENTRYPOINT'];
+  const { config, policy, configDir: dir } = await setupContext();
+  const providers = createProviders(config, policy);
+  if (providers.length === 0) {
+    log.error('No enabled providers found in config.');
+    process.exit(1);
+  }
+  const orchestrator = new Orchestrator({
+    config, policy, providers, skipChannels: true, baseDir: dir, haltStateDir: path.join(dir, 'state'),
+  });
+  await orchestrator.boot();
+  return orchestrator;
+}, async () => (await setupContext()).configDir); // same list `rerun` writes, project scope included
 registerSecurityCommands(program);
 registerBrowserCommands(program, configDir);
 

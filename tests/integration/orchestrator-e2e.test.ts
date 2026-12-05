@@ -35,6 +35,8 @@ class MockProvider implements LLMProvider {
   readonly costTier: CostTier;
   executed = false;
   executedTask: TaskContext | null = null;
+  /** #357: every call, in order; the check before "done" adds its own after the task. */
+  executedTasks: TaskContext[] = [];
   shouldFail = false;
   failError = 'Provider error';
 
@@ -65,6 +67,7 @@ class MockProvider implements LLMProvider {
   async *execute(task: TaskContext): AsyncGenerator<AgentEvent> {
     this.executed = true;
     this.executedTask = task;
+    this.executedTasks.push(task);
 
     if (this.shouldFail) {
       yield {
@@ -248,8 +251,8 @@ describe('Orchestrator E2E', () => {
   it('should inject memory context into task', async () => {
     await orchestrator.submitTask({ prompt: 'Test memory injection' });
 
-    expect(primaryProvider.executedTask).not.toBeNull();
-    expect(primaryProvider.executedTask!.systemPrompt).toContain('Zora');
+    expect(primaryProvider.executedTasks[0]).toBeDefined();
+    expect(primaryProvider.executedTasks[0]!.systemPrompt).toContain('Zora');
   });
 
   it('should trigger failover on provider error', async () => {

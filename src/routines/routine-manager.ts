@@ -51,6 +51,34 @@ export type RoutineDeliverer = (target: RoutinePostTo, text: string) => Promise<
 /** #353: a Slack message holds ~40k chars; keep a failure note short. */
 const MAX_FAILURE_NOTE = 300;
 
+/** #357: a routine Zora made with no `expires` (written before #357) lives this long from its file's last write. */
+export const ZORA_ROUTINE_DEFAULT_TTL_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * #357: parse a routine's `expires`. "YYYY-MM-DD" means the end of that day
+ * (UTC); anything else must be a full ISO date-time. Null when unparseable.
+ */
+export function parseExpires(v: unknown): number | null {
+  // smol-toml reads a bare `expires = 2027-03-05` as a Date whose
+  // toISOString() keeps the TOML form ("2027-03-05"), so it parses like a string.
+  if (v instanceof Date) v = Number.isNaN(v.getTime()) ? '' : v.toISOString();
+  if (typeof v !== 'string' || v.length > 40) return null;
+  const s = v.trim();
+  // Reject impossible days ("2027-02-30") rather than let them roll over.
+  const day = s.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const check = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(check.getTime()) || check.toISOString().slice(0, 10) !== day) return null;
+  if (s.length === 10) return Date.parse(`${s}T23:59:59.999Z`);
+  if (s[10] !== 'T') return null;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? null : t;
+}
+
+/** #357: which file was loaded, so retirement never archives a replacement. */
+interface FileIdent { ino: number; mtimeMs: number }
+
 /** Default poll interval for EventTriggerManager (1 second). */
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 
@@ -81,15 +109,20 @@ export class RoutineManager {
   private readonly _watchedRoutines: Map<string, string> = new Map();
   /** #353: see RoutineDeliverer. */
   private readonly _deliver?: () => RoutineDeliverer | undefined;
+  /** #357: kill dates of loaded routines (name → when, file, whether Zora made it). */
+  private readonly _expiry: Map<string, { at: number; file: string; zora: boolean; ident: FileIdent }> = new Map();
+  private readonly _now: () => Date;
 
   constructor(
     submitTask: RoutineTaskSubmitter,
     baseDir: string = path.join(os.homedir(), '.zora'),
     pollIntervalMs: number = DEFAULT_POLL_INTERVAL_MS,
     deliver?: () => RoutineDeliverer | undefined,
+    now: () => Date = () => new Date(),
   ) {
     this._submitTask = submitTask;
     this._deliver = deliver;
+    this._now = now;
     this._routinesDir = path.join(baseDir, 'routines');
     this._eventTriggers = new EventTriggerManager({ pollIntervalMs });
   }
@@ -129,6 +162,7 @@ export class RoutineManager {
    * switching trigger types (cron ↔ file_change) does not leave both active.
    */
   private _unloadRoutine(name: string): void {
+    this._expiry.delete(name);
     const reg = this._registrations.get(name);
     if (reg) reg.obsolete = true;
     this._registrations.delete(name);
@@ -174,6 +208,19 @@ export class RoutineManager {
           // Unload any previous registration for this routine name so that
           // switching trigger types does not leave stale cron jobs or watchers.
           this._unloadRoutine(definition.routine.name);
+
+          // #357: kill date. Past it, the routine is not loaded at all, and
+          // one Zora made is moved out of the way so it stops piling up.
+          const zora = definition.routine.created_by === 'zora';
+          let expiresAt = definition.routine.expires !== undefined ? parseExpires(definition.routine.expires) : null;
+          const st = await fs.stat(filePath);
+          const ident: FileIdent = { ino: st.ino, mtimeMs: st.mtimeMs };
+          if (expiresAt === null && zora) expiresAt = st.mtimeMs + ZORA_ROUTINE_DEFAULT_TTL_DAYS * DAY_MS;
+          if (expiresAt !== null && this._now().getTime() >= expiresAt) {
+            await this._retireFile(definition.routine.name, filePath, zora, ident);
+            return;
+          }
+          if (expiresAt !== null) this._expiry.set(definition.routine.name, { at: expiresAt, file: filePath, zora, ident });
 
           if (definition.routine.trigger === 'file_change') {
             this.watchRoutine(definition);
@@ -267,6 +314,12 @@ export class RoutineManager {
     const until = routine.until;
     // A stale scheduled/watch callback (unloaded, reloaded or stopAll'd) must not submit (#202).
     if (reg?.obsolete) return '';
+    // #357: past its kill date, a routine stops instead of running once more.
+    const exp = this._expiry.get(routine.name);
+    if (exp && this._now().getTime() >= exp.at) {
+      await this._retire(routine.name);
+      return '';
+    }
     const tracked = until && reg ? reg : undefined;
 
     if (tracked && until && until.max_runs !== undefined && tracked.successes + tracked.inFlight >= until.max_runs) {
@@ -342,6 +395,62 @@ export class RoutineManager {
       await deliver(target, text);
     } catch (err) {
       log.warn({ routine: name, adapter: target.adapter, errName: err instanceof Error ? err.name : typeof err }, 'Routine result delivery failed');
+    }
+  }
+
+  /**
+   * #357: stop every loaded routine whose kill date has passed. Called by the
+   * daily upkeep, so an expired routine whose trigger never fires again still
+   * leaves the list. Returns the names retired.
+   */
+  async retireExpired(): Promise<string[]> {
+    const due = [...this._expiry.entries()].filter(([, e]) => this._now().getTime() >= e.at).map(([name]) => name);
+    const retired: string[] = [];
+    for (const name of due) {
+      // Re-read: an earlier retirement awaited, and this one may have been renewed meanwhile.
+      const e = this._expiry.get(name);
+      if (!e || this._now().getTime() < e.at) continue;
+      await this._retire(name);
+      retired.push(name);
+    }
+    return retired;
+  }
+
+  /** #357: when a loaded routine expires, or undefined if it has no kill date. */
+  expiresAt(name: string): Date | undefined {
+    const e = this._expiry.get(name);
+    return e ? new Date(e.at) : undefined;
+  }
+
+  private async _retire(name: string): Promise<void> {
+    const e = this._expiry.get(name);
+    this._unloadRoutine(name);
+    if (e) await this._retireFile(name, e.file, e.zora, e.ident);
+  }
+
+  /**
+   * #357: a routine Zora made is moved to routines/expired/ (kept, not
+   * deleted: renewing it is one create_routine away, and the file says what it
+   * did). One the owner wrote stays where it is; it is only not loaded.
+   */
+  private async _retireFile(name: string, file: string, zora: boolean, ident: FileIdent): Promise<void> {
+    if (!zora) {
+      log.info({ routine: name }, 'Routine is past its expires date — not running it (the file is left in place)');
+      return;
+    }
+    const dir = path.join(this._routinesDir, 'expired');
+    const stamp = this._now().toISOString().slice(0, 10);
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      // A routine renewed while we waited (create_routine writes a new file
+      // and loads it) must keep its file: only the file that expired moves.
+      if (this._expiry.has(name) || this.isLoaded(name)) return;
+      const st = await fs.stat(file);
+      if (st.ino !== ident.ino || st.mtimeMs !== ident.mtimeMs) return;
+      await fs.rename(file, path.join(dir, `${path.basename(file, '.toml')}.${stamp}.toml.expired`));
+      log.info({ routine: name }, 'Routine Zora made is past its kill date — moved to routines/expired/');
+    } catch (err) {
+      log.warn({ routine: name, err }, 'Could not move an expired routine file; it stays unloaded');
     }
   }
 
@@ -494,6 +603,12 @@ export class RoutineManager {
       log.error({ routine: r['name'] }, 'Invalid post_to (need adapter and channel strings; channel = "direct" needs user) — rejecting');
       return false;
     }
+    // #357: an unreadable kill date rejects the routine: one that was meant to
+    // stop must not run forever because its date had a typo.
+    if (r['expires'] !== undefined && parseExpires(r['expires']) === null) {
+      log.error({ routine: r['name'] }, 'Invalid expires (need "YYYY-MM-DD" or an ISO date-time) — rejecting');
+      return false;
+    }
     if (r['created_by'] !== undefined && r['created_by'] !== 'zora') {
       log.error({ routine: r['name'] }, 'Invalid created_by (only "zora" is recognised) — rejecting');
       return false;
@@ -544,6 +659,7 @@ export class RoutineManager {
       task.destroy();
     }
     this._scheduledTasks.clear();
+    this._expiry.clear();
     for (const reg of this._registrations.values()) reg.obsolete = true;
     this._registrations.clear();
 
