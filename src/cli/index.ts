@@ -40,6 +40,7 @@ import { registerHookCommands } from './hook-commands.js';
 import { registerInitCommand } from './init-command.js';
 import { registerSecretCommands } from './secret-commands.js';
 import { registerRoutineCommands } from './routine-commands.js';
+import { registerImpossibleCommands } from './impossible-commands.js';
 import { registerSecurityCommands } from './security-commands.js';
 import { registerBrowserCommands } from './browser-commands.js';
 import { runDoctorChecks } from './doctor.js';
@@ -613,6 +614,22 @@ registerHookCommands(program, configDir);
 registerInitCommand(program);
 registerSecretCommands(program);
 registerRoutineCommands(program);
+// #357: boots like `ask` (no channels, no cron) to rerun the list once.
+registerImpossibleCommands(program, async () => {
+  delete process.env['CLAUDECODE'];
+  delete process.env['CLAUDE_CODE_ENTRYPOINT'];
+  const { config, policy, configDir: dir } = await setupContext();
+  const providers = createProviders(config, policy);
+  if (providers.length === 0) {
+    log.error('No enabled providers found in config.');
+    process.exit(1);
+  }
+  const orchestrator = new Orchestrator({
+    config, policy, providers, skipChannels: true, baseDir: dir, haltStateDir: path.join(dir, 'state'),
+  });
+  await orchestrator.boot();
+  return orchestrator;
+});
 registerSecurityCommands(program);
 registerBrowserCommands(program, configDir);
 

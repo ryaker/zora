@@ -701,6 +701,8 @@ export interface ZoraConfig {
   approval?: ApprovalTomlConfig;
   /** #261: consult_advisor tool config. */
   advisor?: AdvisorConfig;
+  /** #357: the check before "done" and the IMPOSSIBLE list; see DoneCheckConfig. */
+  done_check?: DoneCheckConfig;
   /** ORCH-12: Lifecycle hook definitions from [[hooks]] config sections */
   hooks?: HookConfigEntry[];
   /** Per-project identity config — name, color, icon for multi-instance differentiation */
@@ -726,6 +728,26 @@ export interface SkillsConfig {
   judge_provider?: string;
   /** Provider name for borderline escalation. "none" disables escalation. */
   escalation_provider?: string;
+  /**
+   * #357: retire a skill Zora installed or wrote herself after this many days
+   * unused (moved to ~/.zora/skills/retired/, not deleted). Default 60; 0 = never.
+   * Skills the owner put in place by hand are never retired.
+   */
+  retire_after_days?: number;
+}
+
+/**
+ * #357: `[done_check]` in config.toml. On unless `enabled = false`. Before a
+ * task is reported done, the main model checks the answer against the ask;
+ * a FAIL is confirmed by the advisor (within its caps), revised once, and if
+ * it still fails the task goes on the IMPOSSIBLE list.
+ */
+export interface DoneCheckConfig {
+  enabled?: boolean;
+  /** One revision turn after a confirmed FAIL. Default true. */
+  revise?: boolean;
+  /** Rerun the IMPOSSIBLE list when the main model changes. Default true. */
+  rerun_impossible?: boolean;
 }
 
 // ─── Browser Configuration ──────────────────────────────────────────
@@ -870,6 +892,15 @@ export interface RoutineConfig {
    * owner wrote by hand (possibly with grants) is never rewritten from chat.
    */
   created_by?: 'zora';
+  /**
+   * #357: kill date. "YYYY-MM-DD" (end of that day, UTC) or a full ISO time.
+   * After it the routine stops; one Zora made is also moved to
+   * routines/expired/. Zora's routines always carry one (create_routine sets
+   * it, default 90 days, renewed by creating the routine again); one written
+   * before #357 without it expires 90 days after its file was last written.
+   * An unparseable value rejects the routine.
+   */
+  expires?: string;
 }
 
 /** #353: a fixed delivery target for a routine's results. */

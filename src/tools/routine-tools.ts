@@ -47,6 +47,12 @@ export const ROUTINE_TOOL_NAMES = [CREATE_ROUTINE_TOOL_NAME, LIST_ROUTINES_TOOL_
 
 /** Enough for any real job; keeps a runaway loop from filling the scheduler. */
 export const MAX_ZORA_ROUTINES = 20;
+/**
+ * #357: every routine made here has a kill date, so they do not pile up.
+ * Asking for the same routine again renews it.
+ */
+export const DEFAULT_ROUTINE_LIFETIME_DAYS = 90;
+export const MAX_ROUTINE_LIFETIME_DAYS = 365;
 const MAX_PROMPT_CHARS = 8000;
 /** Lowercase slug: it is also the file name. */
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -59,6 +65,8 @@ export interface RoutineLoader {
   loadRoutine(filePath: string): Promise<void>;
   unloadRoutine(name: string): boolean;
   isLoaded(name: string): boolean;
+  /** #357: the loaded routine's kill date, if it has one. */
+  expiresAt?(name: string): Date | undefined;
 }
 
 export interface RoutineToolsOptions {
@@ -125,6 +133,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
       'Runs are report-only: they can read files and memory and use read tools, not write, run shell commands or act on anything.',
       'Calling it again with the same name replaces that routine. It cannot replace a routine the owner wrote by hand.',
       'schedule: five-field cron, fixed minutes (e.g. "0 8 * * 1-5" = 8:00 Mon–Fri). timezone: IANA zone, e.g. "America/Los_Angeles" for Pacific.',
+      `Every routine stops on its own after expires_in_days (default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}); creating it again with the same name renews it. Pick a short lifetime for a job that is only needed for a while.`,
     ].join(' '),
     input_schema: {
       type: 'object',
@@ -133,6 +142,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         schedule: { type: 'string', description: 'Cron: minute hour day-of-month month day-of-week.' },
         timezone: { type: 'string', description: 'IANA time zone for the schedule, e.g. "America/Los_Angeles".' },
         prompt: { type: 'string', description: 'What to do on each run, written as instructions to yourself. Its final answer is posted.' },
+        expires_in_days: { type: 'number', description: `Days until the routine stops by itself. Default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}.` },
       },
       required: ['name', 'schedule', 'prompt'],
     },
@@ -149,6 +159,11 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
       if (bad) return { error: bad };
       if (timezone !== undefined && !isValidTimeZone(timezone)) return { error: `unknown time zone "${timezone}"; use an IANA name such as "America/Los_Angeles"` };
       if (!prompt) return { error: 'prompt must say what to do on each run' };
+      const days = input['expires_in_days'] === undefined ? DEFAULT_ROUTINE_LIFETIME_DAYS : input['expires_in_days'];
+      if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_ROUTINE_LIFETIME_DAYS) {
+        return { error: `expires_in_days must be a whole number from 1 to ${MAX_ROUTINE_LIFETIME_DAYS}` };
+      }
+      const expires = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       if (prompt.length > MAX_PROMPT_CHARS) return { error: `prompt is too long (${prompt.length} characters; at most ${MAX_PROMPT_CHARS})` };
 
       const existing = await readRoutineFiles(dir);
@@ -167,6 +182,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         schedule,
         does: 'notify',
         created_by: 'zora',
+        expires,
         ...(timezone ? { timezone } : {}),
         ...(replyTarget ? { post_to: { ...replyTarget } } : {}),
       };
@@ -203,6 +219,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         timezone: timezone ?? 'daemon local time',
         posts_to: describeTarget(replyTarget),
         replaced: sameName.length > 0,
+        expires,
         note: 'Scheduled now. It survives restarts (saved under ~/.zora/routines).',
       };
     },
@@ -222,6 +239,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
           enabled: r.routine['enabled'] !== false,
           running: manager.isLoaded(String(r.routine['name'])),
           created_by: r.routine['created_by'] === 'zora' ? 'zora' : 'owner',
+          expires: manager.expiresAt?.(String(r.routine['name']))?.toISOString().slice(0, 10) ?? (r.routine['expires'] !== undefined ? String(r.routine['expires']) : null),
           posts_to: describeTarget(isValidPostTo(r.routine['post_to']) ? r.routine['post_to'] : undefined),
         })),
       };

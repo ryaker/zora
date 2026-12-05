@@ -445,6 +445,7 @@ malicious skills, which is why the review step is never skipped.
 | `external_scanner` | string | `"auto"` | `"auto"` uses `skill-scanner` when installed; `"required"` holds every skill when it is missing; `"off"` never runs it. `$ZORA_SKILL_SCANNER_BIN` overrides the binary. |
 | `judge_provider` | string | rank-1 provider | Provider name for the first review. |
 | `escalation_provider` | string | first enabled `claude-sdk` provider that is not the judge | Provider name for the borderline review, using that provider's `model`. `"none"` turns escalation off, so borderline skills are held. |
+| `retire_after_days` | integer | `60` | Skills Zora installed (`vetted.lock.json`) or wrote herself (`skills.lock.json`) that go this many days without being loaded are moved to `~/.zora/skills/retired/` and dropped from their lock (#357). Use is recorded in `~/.zora/skills/usage.json`; the clock starts the first time the daily sweep runs. Skills you put in place yourself are never touched. `0` turns it off. |
 
 ### `[browser]`
 
@@ -703,4 +704,30 @@ enabled = true               # default; false turns it off
 model = "claude-fable-5-2"   # default
 max_calls_per_task = 3       # default
 max_calls_per_day = 20       # default
+```
+
+## `[done_check]` (check before "done", IMPOSSIBLE list)
+
+On by default (#357). Before a task is reported finished, the main (rank-1) model gets the request and the final answer, no tools and one turn, and answers PASS or FAIL. It sees only the request and the answer, so it accepts claimed actions ("sent", "saved") unless the answer says they failed. Only a FAIL goes further:
+
+1. The frontier advisor is asked to confirm, through the `consult_advisor` handler, so its `[advisor]` caps, cooldown, leak scan and audit line apply. Both texts are LeakDetector-redacted first. A PASS from the advisor overrules the small model. No advisor, or none left in budget: the FAIL stands.
+2. One revision turn on the same job, with the same capability token, hooks and channel gates, told what was missing and not to repeat actions that already succeeded.
+3. Checked again. Still failing: the answer is sent with a one-line note saying it may fall short, and the task goes on the IMPOSSIBLE list.
+
+A check that errors or gives no readable verdict changes nothing. Subagent answers and tasks with images are not checked (the calling task is; the checker can't see images).
+
+The IMPOSSIBLE list lives at `~/.zora/state/impossible.json` (mode 0600, secrets redacted, at most 200 entries). The daemon's daily upkeep, first run 10 minutes after start, reruns open entries when the main provider or its `model` has changed since the last rerun, at most 20 per pass. Reruns are read-only (read and memory-read tools only: no writes, shell, notify or GitHub), never count as the owner's instruction, and are checked once (advisor only to confirm a pass). An entry that now passes is marked solved with the model that solved it.
+
+```bash
+zora-agent impossible list [--open]   # what failed, on which model, whether a later one solved it
+zora-agent impossible rerun [--limit N]  # rerun now on the configured main model
+```
+
+To try a candidate model, point the main provider's `model` at it and run `zora-agent impossible rerun`.
+
+```toml
+[done_check]
+enabled = true            # default; false turns off the check and the reruns
+revise = true             # default; false sends a failing answer with the note, no revision
+rerun_impossible = true   # default; false keeps the list but never reruns it automatically
 ```
