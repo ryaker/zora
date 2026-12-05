@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { NOTIFY_ROUTINE_TOOLS } from '../security/tool-names.js';
+import { acquireFileLock } from '../skills/skill-acquirer.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('impossible-list');
@@ -104,13 +105,22 @@ export class ImpossibleList {
     return { version: 1, entries: [] };
   }
 
-  /** Serialised read-modify-write (one daemon; the CLI only reads, or writes while it alone runs). */
+  /**
+   * Serialised read-modify-write: an in-process queue plus a cross-process
+   * lock file, because `zora-agent impossible rerun` runs beside the daemon.
+   */
   async update<T>(fn: (data: ImpossibleFile) => T | Promise<T>): Promise<T> {
     const run = this._queue.then(async () => {
-      const data = await this.load();
-      const out = await fn(data);
-      await this._write(data);
-      return out;
+      await fs.mkdir(path.dirname(this.path), { recursive: true });
+      const release = await acquireFileLock(`${this.path}.lck`);
+      try {
+        const data = await this.load();
+        const out = await fn(data);
+        await this._write(data);
+        return out;
+      } finally {
+        await release();
+      }
     });
     this._queue = run.catch(() => {});
     return run;
@@ -124,6 +134,11 @@ export class ImpossibleList {
   }
 
   /** Log a live failure. A task already on the list counts again and reopens if it was solved. */
+  /** Redact text before it is stored (rerun reasons and errors too). */
+  redact(text: string): string {
+    return this._redact(text);
+  }
+
   async record(e: { task: string; origin: string; model: string; reason: string; now?: Date }): Promise<ImpossibleEntry> {
     const task = this._redact(e.task.trim()).slice(0, MAX_TASK_CHARS);
     const reason = this._redact(e.reason).slice(0, MAX_REASON_CHARS);
@@ -195,42 +210,60 @@ export async function sweepImpossible(deps: SweepDeps): Promise<SweepSummary> {
   const data = await deps.list.load();
   const open = data.entries.filter((e) => !e.solved);
   if (!deps.force && data.lastSweepModel === deps.model) return { ran: 0, solved: [], stillFailing: open.length, skipped: 'same_model' };
-  if (open.length === 0) {
+  // An entry already tried on this model since its last live failure is
+  // done for this model; a capped pass leaves the rest for the next one.
+  // An error (provider down) is not a try.
+  const triedHere = (e: ImpossibleEntry) => {
+    const last = e.attempts[e.attempts.length - 1];
+    return !!last && last.model === deps.model && last.verdict !== 'error';
+  };
+  const pending = deps.force ? open : open.filter((e) => !triedHere(e));
+  const redact = (t: string) => deps.list.redact(t).slice(0, MAX_REASON_CHARS);
+  if (pending.length === 0) {
     await deps.list.update((d) => { d.lastSweepModel = deps.model; d.lastSweepAt = now().toISOString(); });
-    return { ran: 0, solved: [], stillFailing: 0, skipped: 'empty' };
+    return { ran: 0, solved: [], stillFailing: open.length, skipped: 'empty' };
   }
 
   const lastTried = (e: ImpossibleEntry) => e.attempts[e.attempts.length - 1]?.at ?? e.firstFailedAt;
-  const batch = [...open].sort((a, b) => lastTried(a).localeCompare(lastTried(b))).slice(0, deps.limit ?? MAX_RERUNS_PER_SWEEP);
+  const batch = [...pending].sort((a, b) => lastTried(a).localeCompare(lastTried(b))).slice(0, deps.limit ?? MAX_RERUNS_PER_SWEEP);
   const solved: string[] = [];
   let ran = 0;
 
   for (const entry of batch) {
+    // A live failure recorded while this rerun runs is newer evidence: the
+    // rerun's pass must not mark it solved.
+    const generation = entry.failures;
     let attempt: ImpossibleAttempt;
+    let checker = '';
     try {
       const reply = await deps.run(entry);
       const res = await deps.check(entry.task, reply);
-      attempt = { model: deps.model, at: now().toISOString(), verdict: res.verdict, ...(res.reason ? { reason: res.reason.slice(0, MAX_REASON_CHARS) } : {}) };
-      if (res.verdict === 'pass') {
-        solved.push(entry.id);
-        await deps.list.update((d) => {
-          const e = d.entries.find((x) => x.id === entry.id);
-          if (e) e.solved = { model: deps.model, at: attempt.at, checker: res.checker };
-        });
-      }
+      checker = res.checker;
+      attempt = { model: deps.model, at: now().toISOString(), verdict: res.verdict, ...(res.reason ? { reason: redact(res.reason) } : {}) };
     } catch (err) {
-      attempt = { model: deps.model, at: now().toISOString(), verdict: 'error', reason: (err instanceof Error ? err.message : String(err)).slice(0, MAX_REASON_CHARS) };
+      attempt = { model: deps.model, at: now().toISOString(), verdict: 'error', reason: redact(err instanceof Error ? err.message : String(err)) };
     }
     ran += 1;
-    await deps.list.update((d) => {
+    const nowSolved = await deps.list.update((d) => {
       const e = d.entries.find((x) => x.id === entry.id);
-      if (!e) return;
+      if (!e) return false;
       e.attempts = [...e.attempts, attempt].slice(-MAX_ATTEMPTS_KEPT);
       if (attempt.verdict === 'fail') { e.failedOn = deps.model; if (attempt.reason) e.reason = attempt.reason; }
+      if (attempt.verdict === 'pass' && e.failures === generation) {
+        e.solved = { model: deps.model, at: attempt.at, checker };
+        return true;
+      }
+      return false;
     });
+    if (nowSolved) solved.push(entry.id);
   }
 
-  await deps.list.update((d) => { d.lastSweepModel = deps.model; d.lastSweepAt = now().toISOString(); });
+  // The model is done only when every open entry has been tried on it
+  // (a capped pass, or one where the provider errored, leaves work for the next).
+  await deps.list.update((d) => {
+    d.lastSweepAt = now().toISOString();
+    if (!d.entries.some((e) => !e.solved && !triedHere(e))) d.lastSweepModel = deps.model;
+  });
   log.info({ model: deps.model, ran, solved: solved.length }, 'IMPOSSIBLE list rerun finished');
   return { ran, solved, stillFailing: open.length - solved.length, skipped: null };
 }

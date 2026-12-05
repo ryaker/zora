@@ -714,9 +714,9 @@ On by default (#357). Before a task is reported finished, the main (rank-1) mode
 2. One revision turn on the same job, with the same capability token, hooks and channel gates, told what was missing and not to repeat actions that already succeeded.
 3. Checked again. Still failing: the answer is sent with a one-line note saying it may fall short, and the task goes on the IMPOSSIBLE list.
 
-A check that errors or gives no readable verdict changes nothing. Subagent answers and tasks with images are not checked (the calling task is; the checker can't see images).
+A check that errors or gives no readable verdict changes nothing. In the CLI, a revision is marked with a line saying the answer above is being replaced, and the shortfall note is printed after the streamed answer. Subagent answers and tasks with images are not checked (the calling task is; the checker can't see images).
 
-The IMPOSSIBLE list lives at `~/.zora/state/impossible.json` (mode 0600, secrets redacted, at most 200 entries). The daemon's daily upkeep, first run 10 minutes after start, reruns open entries when the main provider or its `model` has changed since the last rerun, at most 20 per pass. Reruns are read-only (read and memory-read tools only: no writes, shell, notify or GitHub), never count as the owner's instruction, and are checked once (advisor only to confirm a pass). An entry that now passes is marked solved with the model that solved it.
+The IMPOSSIBLE list lives at `~/.zora/state/impossible.json` (mode 0600, secrets redacted, at most 200 entries). The daemon's daily upkeep, first run 10 minutes after start, reruns open entries when the main provider or its `model` has changed since the last rerun, at most 20 per pass; a long list carries over to the next day's pass until every open entry has been tried on the new model. Reruns run only on the main provider: no routing, failover or retry queue. Reruns are read-only (read and memory-read tools only: no writes, shell, notify or GitHub), never count as the owner's instruction, and are checked the same way as live answers (the advisor is asked only after a main-model FAIL, and its PASS overrules it). An entry that now passes is marked solved with the model that solved it.
 
 ```bash
 zora-agent impossible list [--open]   # what failed, on which model, whether a later one solved it
@@ -727,7 +727,7 @@ To try a candidate model, point the main provider's `model` at it and run `zora-
 
 ```toml
 [done_check]
-enabled = true            # default; false turns off the check and the reruns
+enabled = true            # default; false turns off the check and the automatic reruns (`impossible rerun` still works)
 revise = true             # default; false sends a failing answer with the note, no revision
 rerun_impossible = true   # default; false keeps the list but never reruns it automatically
 ```

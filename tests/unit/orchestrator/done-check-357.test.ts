@@ -74,12 +74,13 @@ describe('checkDone', () => {
   it('redacts what it sends to the advisor', async () => {
     const consult = vi.fn().mockResolvedValue({ advice: 'PASS' });
     await checkDone('use key sk-SECRET', 'done', {
-      verify: async () => 'FAIL: x',
+      verify: async () => 'FAIL: it leaked sk-OTHER',
       consultAdvisor: consult,
       redact: (t) => t.replace(/sk-\w+/g, '[REDACTED]'),
     });
     expect(consult.mock.calls[0]![1]).not.toContain('sk-SECRET');
     expect(consult.mock.calls[0]![1]).toContain('[REDACTED]');
+    expect(consult.mock.calls[0]![0]).not.toContain('sk-OTHER');
   });
 
   it('marks request and reply as data and clips huge replies', () => {
@@ -147,6 +148,34 @@ describe('IMPOSSIBLE list', () => {
     // force reruns open entries only
     const forced = await sweepImpossible({ list, model: 'ollama/new', run, check, force: true });
     expect(forced.ran).toBe(1);
+  });
+
+  it('a capped pass leaves the rest for the next unforced pass on the same model', async () => {
+    for (let i = 0; i < 3; i++) await list.record({ task: `t${i}`, origin: 'cli', model: 'old', reason: 'r' });
+    const run = vi.fn(async () => 'x');
+    const check = vi.fn(async () => ({ verdict: 'fail' as const, reason: 'no', checker: 'self' }));
+    expect((await sweepImpossible({ list, model: 'new', run, check, limit: 2 })).ran).toBe(2);
+    expect((await list.load()).lastSweepModel).toBeUndefined();
+    expect((await sweepImpossible({ list, model: 'new', run, check, limit: 2 })).ran).toBe(1);
+    expect((await list.load()).lastSweepModel).toBe('new');
+    expect((await sweepImpossible({ list, model: 'new', run, check, limit: 2 })).skipped).toBe('same_model');
+  });
+
+  it('a live failure recorded during a rerun is not marked solved by it', async () => {
+    await list.record({ task: 't', origin: 'cli', model: 'old', reason: 'r' });
+    const s = await sweepImpossible({
+      list, model: 'new',
+      run: async () => { await list.record({ task: 't', origin: 'cli', model: 'new', reason: 'failed live meanwhile' }); return 'x'; },
+      check: async () => ({ verdict: 'pass' as const, checker: 'self' }),
+    });
+    expect(s.solved).toHaveLength(0);
+    expect((await list.load()).entries[0]!.solved).toBeUndefined();
+  });
+
+  it('rerun reasons and errors are redacted', async () => {
+    await list.record({ task: 't', origin: 'cli', model: 'old', reason: 'r' });
+    await sweepImpossible({ list, model: 'new', run: async () => { throw new Error('bad key sk-LEAK'); }, check: vi.fn() });
+    expect(JSON.stringify(await list.load())).not.toContain('sk-LEAK');
   });
 
   it('a rerun that throws is logged as an error attempt, not a pass', async () => {

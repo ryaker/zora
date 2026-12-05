@@ -144,18 +144,28 @@ export async function retireUnusedSkills(opts: RetireOptions = {}): Promise<Reti
   const retired: RetiredSkill[] = [];
 
   // Installed by install_skill. A damaged lock throws here, and nothing is retired.
+  // The decision, the move and the lock write happen under the vetted lock,
+  // so an install_skill reinstall in between can't be moved or lose its entry.
   const vetted = new VettedSkillsLock(zoraHome);
-  for (const [name, entry] of Object.entries(await vetted.load())) {
-    if (!SKILL_NAME_RE.test(name) || !isDirectChild(installedDir, entry.installPath, name)) continue;
+  const idle = (entry: { vettedAt: string }, name: string) => {
     const made = Date.parse(entry.vettedAt);
-    const last = Math.max(Number.isNaN(made) ? 0 : made, lastUse(name));
-    if (last > cutoff) continue;
-    if ((await mtimeOf(entry.installPath)) === undefined) continue;
-    const to = path.join(retiredRoot, `${name}.${stamp}`);
+    return Math.max(Number.isNaN(made) ? 0 : made, lastUse(name)) <= cutoff;
+  };
+  for (const name of Object.keys(await vetted.load())) {
+    if (!SKILL_NAME_RE.test(name)) continue;
     try {
-      await moveDir(entry.installPath, to);
-      await vetted.set(name, undefined);
-      retired.push({ name, from: entry.installPath, to, kind: 'installed' });
+      const done = await vetted.exclusive(async () => {
+        const data = await vetted.load();
+        const entry = data[name];
+        if (!entry || !isDirectChild(installedDir, entry.installPath, name) || !idle(entry, name)) return null;
+        if ((await mtimeOf(entry.installPath)) === undefined) return null;
+        const to = path.join(retiredRoot, `${name}.${stamp}`);
+        await moveDir(entry.installPath, to);
+        delete data[name];
+        await vetted.write(data);
+        return { name, from: entry.installPath, to, kind: 'installed' as const };
+      });
+      if (done) retired.push(done);
     } catch (err) {
       log.warn({ err, skill: name }, 'Could not retire an unused installed skill');
     }
@@ -182,11 +192,7 @@ export async function retireUnusedSkills(opts: RetireOptions = {}): Promise<Reti
       log.warn({ err, skill: name }, 'Could not retire an unused synthesized skill');
     }
   }
-  if (synthRetired.length) {
-    const fresh = await synthLock.load();
-    for (const n of synthRetired) delete fresh[n];
-    await synthLock.save(fresh);
-  }
+  if (synthRetired.length) await synthLock.remove(synthRetired);
 
   if (retired.length) {
     await withUsage(zoraHome, (d) => { for (const r of retired) delete d[r.name]; }).catch(() => {});

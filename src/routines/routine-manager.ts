@@ -65,14 +65,19 @@ export function parseExpires(v: unknown): number | null {
   if (v instanceof Date) v = Number.isNaN(v.getTime()) ? '' : v.toISOString();
   if (typeof v !== 'string' || v.length > 40) return null;
   const s = v.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    const t = Date.parse(`${s}T23:59:59.999Z`);
-    return Number.isNaN(t) ? null : t;
-  }
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(s)) return null;
+  // Reject impossible days ("2027-02-30") rather than let them roll over.
+  const day = s.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const check = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(check.getTime()) || check.toISOString().slice(0, 10) !== day) return null;
+  if (s.length === 10) return Date.parse(`${s}T23:59:59.999Z`);
+  if (s[10] !== 'T') return null;
   const t = Date.parse(s);
   return Number.isNaN(t) ? null : t;
 }
+
+/** #357: which file was loaded, so retirement never archives a replacement. */
+interface FileIdent { ino: number; mtimeMs: number }
 
 /** Default poll interval for EventTriggerManager (1 second). */
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -105,7 +110,7 @@ export class RoutineManager {
   /** #353: see RoutineDeliverer. */
   private readonly _deliver?: () => RoutineDeliverer | undefined;
   /** #357: kill dates of loaded routines (name → when, file, whether Zora made it). */
-  private readonly _expiry: Map<string, { at: number; file: string; zora: boolean }> = new Map();
+  private readonly _expiry: Map<string, { at: number; file: string; zora: boolean; ident: FileIdent }> = new Map();
   private readonly _now: () => Date;
 
   constructor(
@@ -208,15 +213,14 @@ export class RoutineManager {
           // one Zora made is moved out of the way so it stops piling up.
           const zora = definition.routine.created_by === 'zora';
           let expiresAt = definition.routine.expires !== undefined ? parseExpires(definition.routine.expires) : null;
-          if (expiresAt === null && zora) {
-            const { mtimeMs } = await fs.stat(filePath);
-            expiresAt = mtimeMs + ZORA_ROUTINE_DEFAULT_TTL_DAYS * DAY_MS;
-          }
+          const st = await fs.stat(filePath);
+          const ident: FileIdent = { ino: st.ino, mtimeMs: st.mtimeMs };
+          if (expiresAt === null && zora) expiresAt = st.mtimeMs + ZORA_ROUTINE_DEFAULT_TTL_DAYS * DAY_MS;
           if (expiresAt !== null && this._now().getTime() >= expiresAt) {
-            await this._retireFile(definition.routine.name, filePath, zora);
+            await this._retireFile(definition.routine.name, filePath, zora, ident);
             return;
           }
-          if (expiresAt !== null) this._expiry.set(definition.routine.name, { at: expiresAt, file: filePath, zora });
+          if (expiresAt !== null) this._expiry.set(definition.routine.name, { at: expiresAt, file: filePath, zora, ident });
 
           if (definition.routine.trigger === 'file_change') {
             this.watchRoutine(definition);
@@ -400,10 +404,16 @@ export class RoutineManager {
    * leaves the list. Returns the names retired.
    */
   async retireExpired(): Promise<string[]> {
-    const now = this._now().getTime();
-    const due = [...this._expiry.entries()].filter(([, e]) => now >= e.at).map(([name]) => name);
-    for (const name of due) await this._retire(name);
-    return due;
+    const due = [...this._expiry.entries()].filter(([, e]) => this._now().getTime() >= e.at).map(([name]) => name);
+    const retired: string[] = [];
+    for (const name of due) {
+      // Re-read: an earlier retirement awaited, and this one may have been renewed meanwhile.
+      const e = this._expiry.get(name);
+      if (!e || this._now().getTime() < e.at) continue;
+      await this._retire(name);
+      retired.push(name);
+    }
+    return retired;
   }
 
   /** #357: when a loaded routine expires, or undefined if it has no kill date. */
@@ -415,7 +425,7 @@ export class RoutineManager {
   private async _retire(name: string): Promise<void> {
     const e = this._expiry.get(name);
     this._unloadRoutine(name);
-    if (e) await this._retireFile(name, e.file, e.zora);
+    if (e) await this._retireFile(name, e.file, e.zora, e.ident);
   }
 
   /**
@@ -423,7 +433,7 @@ export class RoutineManager {
    * deleted: renewing it is one create_routine away, and the file says what it
    * did). One the owner wrote stays where it is; it is only not loaded.
    */
-  private async _retireFile(name: string, file: string, zora: boolean): Promise<void> {
+  private async _retireFile(name: string, file: string, zora: boolean, ident: FileIdent): Promise<void> {
     if (!zora) {
       log.info({ routine: name }, 'Routine is past its expires date — not running it (the file is left in place)');
       return;
@@ -432,6 +442,11 @@ export class RoutineManager {
     const stamp = this._now().toISOString().slice(0, 10);
     try {
       await fs.mkdir(dir, { recursive: true });
+      // A routine renewed while we waited (create_routine writes a new file
+      // and loads it) must keep its file: only the file that expired moves.
+      if (this._expiry.has(name) || this.isLoaded(name)) return;
+      const st = await fs.stat(file);
+      if (st.ino !== ident.ino || st.mtimeMs !== ident.mtimeMs) return;
       await fs.rename(file, path.join(dir, `${path.basename(file, '.toml')}.${stamp}.toml.expired`));
       log.info({ routine: name }, 'Routine Zora made is past its kill date — moved to routines/expired/');
     } catch (err) {

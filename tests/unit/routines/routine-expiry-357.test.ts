@@ -23,7 +23,8 @@ describe('parseExpires', () => {
     // a bare TOML date arrives as a Date
     const bare = (smol.parse('e = 2027-03-05') as { e: Date }).e;
     expect(parseExpires(bare)).toBe(Date.parse('2027-03-05T23:59:59.999Z'));
-    for (const bad of ['next week', '2027-13-45', '', 5, null, '05/03/2027']) expect(parseExpires(bad)).toBeNull();
+    for (const bad of ['next week', '2027-13-45', '2027-02-30', '2027-02-29T10:00:00Z', '', 5, null, '05/03/2027']) expect(parseExpires(bad)).toBeNull();
+    expect(parseExpires('2028-02-29')).toBe(Date.parse('2028-02-29T23:59:59.999Z'));
   });
 });
 
@@ -112,6 +113,19 @@ describe('routine kill dates (#357)', () => {
     expect(manager.isLoaded('forever')).toBe(true);
   });
 
+  it('a routine renewed while the sweep waits keeps its file and stays loaded', async () => {
+    await write('r', { does: 'notify', created_by: 'zora', expires: '2027-01-11' });
+    await manager.init();
+    now = new Date('2027-02-01T00:00:00Z');
+    // renew: a new file (new inode) loaded before the sweep runs
+    await fs.rm(path.join(dir, 'r.toml'));
+    const renewed = await write('r', { does: 'notify', created_by: 'zora', expires: '2027-06-01' });
+    await manager.loadRoutine(renewed);
+    expect(await manager.retireExpired()).toEqual([]);
+    expect(manager.isLoaded('r')).toBe(true);
+    await expect(fs.stat(renewed)).resolves.toBeDefined();
+  });
+
   it('an unreadable expires rejects the routine', async () => {
     await write('typo', { expires: 'someday' });
     await manager.init();
@@ -134,7 +148,7 @@ describe('routine kill dates (#357)', () => {
       expect(await create.handler({ name: 'r', schedule: '0 8 * * *', prompt: 'x', expires_in_days: bad })).toHaveProperty('error');
     }
     const list = await createRoutineTools({ manager: real }).find((t) => t.name === 'list_routines')!.handler({}) as { routines: Array<Record<string, unknown>> };
-    expect(list.routines[0]!['expires']).toBe(short['expires']);
+    expect(String(list.routines[0]!['expires'])).toMatch(new RegExp(`^${String(short['expires'])}T23:59:59`));
     real.stopAll();
   });
 });

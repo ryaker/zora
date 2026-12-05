@@ -34,7 +34,7 @@ export function formatEntry(e: ImpossibleEntry): string {
 export function registerImpossibleCommands(
   program: Command,
   boot: () => Promise<ImpossibleRerunner>,
-  getBaseDir: () => string = () => path.join(os.homedir(), '.zora'),
+  getBaseDir: () => string | Promise<string> = () => path.join(os.homedir(), '.zora'),
 ): void {
   const cmd = program.command('impossible').description('Tasks Zora failed, rerun when the main model changes');
 
@@ -42,7 +42,7 @@ export function registerImpossibleCommands(
     .description('Show the IMPOSSIBLE list')
     .option('--open', 'only entries no model has solved yet')
     .action(async (opts: { open?: boolean }) => {
-      const data = await new ImpossibleList(getBaseDir()).load();
+      const data = await new ImpossibleList(await getBaseDir()).load();
       const entries = opts.open ? data.entries.filter((e) => !e.solved) : data.entries;
       if (entries.length === 0) {
         console.log(opts.open ? 'No open entries.' : 'The IMPOSSIBLE list is empty.');

@@ -116,7 +116,8 @@ export async function checkDone(request: string, reply: string, deps: DoneCheckD
     'Answer with exactly one line: PASS (the reply is acceptable), or FAIL: <what is missing>.';
   let answer: Awaited<ReturnType<NonNullable<DoneCheckDeps['consultAdvisor']>>>;
   try {
-    answer = await deps.consultAdvisor(question, redact(buildVerifyPrompt(request, reply)));
+    // Both arguments: the small model's reason can quote the reply, secrets included.
+    answer = await deps.consultAdvisor(redact(question), redact(buildVerifyPrompt(request, reply)));
   } catch {
     return selfFail;
   }
@@ -141,7 +142,13 @@ export function buildRevisionPrompt(request: string, reply: string, reason: stri
   ].join('\n\n');
 }
 
+/** Start of the shortfall note; the CLI finds it to print the note after streamed text. */
+export const SHORTFALL_MARK = '\n\n_My own check before sending says';
+
 /** The honest line added when the revised answer still fails the check. */
 export function shortfallNote(reason: string): string {
-  return `\n\n_My own check before sending says this may not fully do what you asked: ${reason.replace(/\s+/g, ' ').slice(0, 300)}_`;
+  return `${SHORTFALL_MARK} this may not fully do what you asked: ${reason.replace(/\s+/g, ' ').slice(0, 300)}_`;
 }
+
+/** Steering event `source` sent to the caller when a revision starts. */
+export const DONE_CHECK_EVENT_SOURCE = 'done-check';

@@ -205,13 +205,15 @@ describe('check before done (#357)', () => {
     expect(provider.calls.map((c) => c.kind)).toEqual(['task']);
   });
 
-  it('the IMPOSSIBLE list is rerun read-only on a new model, and a pass marks it solved', async () => {
+  it('the IMPOSSIBLE list is rerun read-only, pinned to the main model, and a pass marks it solved', async () => {
     await boot();
     provider.checkAnswers = ['FAIL: a', 'FAIL: b'];
     await orchestrator.submitTask({ prompt: 'hard task' });
     provider.calls = [];
     provider.checkAnswers = ['PASS'];
-    const s = await orchestrator.rerunImpossible();
+    // It just failed live on this very model, so the automatic pass has nothing new to try.
+    expect((await orchestrator.rerunImpossible()).ran).toBe(0);
+    const s = await orchestrator.rerunImpossible({ force: true });
     expect(s.ran).toBe(1);
     expect(s.solved).toHaveLength(1);
     // the rerun task itself skips the inline check (the sweep checks once)

@@ -66,7 +66,7 @@ import { HaltSwitch, HaltedError, HALTED_MESSAGE, type HaltState, type HaltResul
 import { applyMemoryProvenance, capSourceType, DELEGATED_ORIGIN, originFromChannel, UNKNOWN_ORIGIN, type TaskOrigin } from '../memory/memory-provenance.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT, AdvisorProviderMismatchError } from '../tools/advisor-tool.js';
-import { checkDone, buildRevisionPrompt, shortfallNote, DONE_CHECK_SYSTEM_PROMPT, type DoneCheckResult } from './done-check.js';
+import { checkDone, buildRevisionPrompt, shortfallNote, DONE_CHECK_SYSTEM_PROMPT, DONE_CHECK_EVENT_SOURCE, type DoneCheckResult } from './done-check.js';
 import { ImpossibleList, sweepImpossible, rerunPrompt, IMPOSSIBLE_RERUN_TOOLS, type SweepSummary } from './impossible-list.js';
 import { retireUnusedSkills, recordSkillUse, DEFAULT_SKILL_IDLE_DAYS } from '../skills/skill-retirement.js';
 import { toolNameEquals } from '../security/tool-names.js';
@@ -201,6 +201,12 @@ export interface SubmitTaskOptions {
    * submitters that run their own check (IMPOSSIBLE list reruns).
    */
   doneCheck?: boolean;
+  /**
+   * #357: run on exactly this provider: no routing, no failover, no retry
+   * queue. Set by IMPOSSIBLE list reruns, which must test the model they
+   * record. Internal only; never from channel or model input.
+   */
+  pinProvider?: string;
 }
 
 export class Orchestrator {
@@ -253,6 +259,10 @@ export class Orchestrator {
   /** #357: daily upkeep (expired routines, unused skills, IMPOSSIBLE reruns). */
   private _upkeepTimeout: ReturnType<typeof setTimeout> | null = null;
   private _upkeepRunning = false;
+  /** #357: jobs that must not fail over to another provider (IMPOSSIBLE reruns). */
+  private readonly _pinnedJobs = new Set<string>();
+  /** #357: jobs whose failures must not enter the retry queue (revisions, reruns). */
+  private readonly _noRetryJobs = new Set<string>();
 
   // Memory tools
   private _validationPipeline!: ValidationPipeline;
@@ -1455,7 +1465,15 @@ export class Orchestrator {
     // R2: Route to provider
     let selectedProvider: LLMProvider;
     try {
-      selectedProvider = await this._router.selectProvider(hookedContext);
+      if (options.pinProvider) {
+        const pinned = this._providers.find(p => p.name === options.pinProvider);
+        if (!pinned) throw new Error(`provider "${options.pinProvider}" is not running`);
+        selectedProvider = pinned;
+        this._pinnedJobs.add(jobId);
+        this._noRetryJobs.add(jobId);
+      } else {
+        selectedProvider = await this._router.selectProvider(hookedContext);
+      }
     } catch (err) {
       this._activeTokens.delete(jobId);
       this._hookBridges.delete(jobId);
@@ -1497,6 +1515,8 @@ export class Orchestrator {
       this._activeTokens.delete(jobId);
       this._hookBridges.delete(jobId);
       this._activeJobProviders.delete(jobId);
+      this._pinnedJobs.delete(jobId);
+      this._noRetryJobs.delete(jobId);
     }
 
     // Post-session: await skill synthesis so CLI mode doesn't exit before confirmation/write
@@ -2117,8 +2137,8 @@ export class Orchestrator {
 
             const error = new Error(errorContent.message ?? 'Unknown provider error');
 
-            // Guard: skip failover if depth exceeded
-            if (failoverDepth >= Orchestrator.MAX_FAILOVER_DEPTH) {
+            // Guard: skip failover if depth exceeded, or the job is pinned (#357)
+            if (failoverDepth >= Orchestrator.MAX_FAILOVER_DEPTH || this._pinnedJobs.has(taskContext.jobId)) {
               throw error;
             }
 
@@ -2148,7 +2168,8 @@ export class Orchestrator {
               errorContent.message ?? 'provider error',
             ).catch(e => { log.debug({ e }, 'notifyError failed (non-critical)'); });
             try {
-              await this._enqueueRetry(taskContext, error.message);
+              // #357: a revision or rerun that fails is over; it is not retried later.
+              if (!this._noRetryJobs.has(taskContext.jobId)) await this._enqueueRetry(taskContext, error.message);
             } catch {
               // Max retries exceeded or enqueue failed
             }
@@ -2161,7 +2182,7 @@ export class Orchestrator {
       } catch (err) {
         // Skip failover for errors already marked by the failover path
         const isFailoverError = err instanceof Error && Orchestrator._failoverErrors.has(err);
-        if (!isFailoverError && err instanceof Error && failoverDepth < Orchestrator.MAX_FAILOVER_DEPTH) {
+        if (!isFailoverError && err instanceof Error && failoverDepth < Orchestrator.MAX_FAILOVER_DEPTH && !this._pinnedJobs.has(taskContext.jobId)) {
           // R3: Try failover on execution exceptions
           const failoverResult = await this._failoverController.handleFailure(
             taskContext,
@@ -2189,7 +2210,7 @@ export class Orchestrator {
             err.message,
           ).catch(e => { log.debug({ e }, 'notifyError failed (non-critical)'); });
           try {
-            await this._enqueueRetry(taskContext, err.message);
+            if (!this._noRetryJobs.has(taskContext.jobId)) await this._enqueueRetry(taskContext, err.message);
           } catch {
             // Max retries exceeded
           }
@@ -3225,6 +3246,17 @@ export class Orchestrator {
           history: this._transformContext(ctx.history, 1),
         };
         const provider = await this._router.selectProvider(revCtx);
+        // Tell a streaming caller (the CLI) that what it showed is being
+        // replaced, so the first answer isn't read as the final one.
+        onEvent({
+          type: 'steering',
+          timestamp: new Date(),
+          source: 'orchestrator',
+          content: { source: DONE_CHECK_EVENT_SOURCE, text: `My own check found the answer above falls short (${first.reason ?? 'it does not do what was asked'}). Revising once.` },
+        });
+        // A revision that fails is over: it must not resurface later from the
+        // retry queue, where its answer would reach nobody. Cleared in submitTask.
+        this._noRetryJobs.add(ctx.jobId);
         // MAX_INJECTION_LOOPS: an onTaskEnd hook may not chain a follow-up off the revision.
         const revised = await this._executeWithProvider(provider, revCtx, onEvent, 0, Orchestrator.MAX_INJECTION_LOOPS, compressor);
         if (revised.trim()) {
@@ -3267,6 +3299,8 @@ export class Orchestrator {
         toolAllowlist: IMPOSSIBLE_RERUN_TOOLS,
         origin: { ownerInstructed: false, label: 'impossible-rerun' },
         doneCheck: false,
+        // The result is recorded against the main model, so only it may answer.
+        pinProvider: this._primaryProviderConfig()!.name,
       }),
       check: (task, reply) => this._runDoneCheck(task, reply, `impossible_${Date.now()}`),
     });

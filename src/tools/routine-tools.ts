@@ -239,7 +239,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
           enabled: r.routine['enabled'] !== false,
           running: manager.isLoaded(String(r.routine['name'])),
           created_by: r.routine['created_by'] === 'zora' ? 'zora' : 'owner',
-          expires: manager.expiresAt?.(String(r.routine['name']))?.toISOString().slice(0, 10) ?? (r.routine['expires'] !== undefined ? String(r.routine['expires']) : null),
+          expires: manager.expiresAt?.(String(r.routine['name']))?.toISOString() ?? (r.routine['expires'] !== undefined ? String(r.routine['expires']) : null),
           posts_to: describeTarget(isValidPostTo(r.routine['post_to']) ? r.routine['post_to'] : undefined),
         })),
       };
