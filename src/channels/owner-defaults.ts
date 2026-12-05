@@ -43,6 +43,9 @@ const ZORA_TOOLS = [
   // (Orchestrator._routineToolsFor), report-only, and they post back only to
   // the conversation they were made in.
   'create_routine', 'list_routines', 'stop_routine',
+  // #353: GET-only GitHub reads with the owner's own login. Only built for
+  // the owner's tasks (Orchestrator._githubToolFor), so trusted_user never has it.
+  'github_api',
 ];
 
 export const OWNER_DEFAULT_TOOLS: readonly string[] = [

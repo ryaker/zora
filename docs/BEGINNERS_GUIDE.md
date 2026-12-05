@@ -349,6 +349,12 @@ adapter = "slack"
 channel = "C0123456789"   # or channel = "direct" with user = "U…" for a DM
 ```
 
+#### Reading GitHub, including private repos: `github_api`
+
+Zora reads GitHub with your own login, so a routine like a morning repo update can cover private repos. Nothing new to create: she uses `GITHUB_TOKEN` or `GH_TOKEN` if the daemon has one, otherwise the GitHub CLI's stored login (`gh auth token`). If neither exists, run `gh auth login` once on the machine Zora runs on.
+
+The tool only makes GET requests to `api.github.com`, on a fixed set of read paths (`/repos/...`, `/search/issues`, `/search/commits`, `/user`, `/user/repos`, `/orgs/ORG/repos`, `/notifications`). It cannot push, merge, comment or change anything. The token is sent to GitHub only and never shown to the model. It is offered to your own tasks and your routines' runs (report-only routines included), never to teammates or delegated tasks. What it returns is marked as untrusted data, since PR text and CI logs are written by whoever opened them.
+
 #### Pre-approving pushes: `[[routine.grants]]`
 
 A routine that pushes to git normally asks for approval on every push. To pre-approve a narrow scope, add a grant. Only `git_push` is supported, and it needs both `branches` and `remotes`:

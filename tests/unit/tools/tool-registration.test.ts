@@ -59,6 +59,10 @@ const NOT_REGISTERED: { fn: string; rationale: string }[] = [
     fn: 'createRoutineTools',
     rationale: '#353: built per task in submitTask(), only for a task the owner started, because a routine made in a conversation posts back to that conversation. Registering it at boot would offer it to teammates, delegated tasks and routine runs.',
   },
+  {
+    fn: 'createGithubTool',
+    rationale: '#353: added per task in submitTask(), only for the owner\'s tasks and his routines\' runs, because it reads private repos with his login. Registering it at boot would offer it to teammates and delegated tasks.',
+  },
 ];
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -340,8 +344,12 @@ describe('#353 routine tools are per task, owner only', () => {
         channelContext: { capability: { senderPhone: 'U2', channelId: 'C1', role: 'trusted_user', allowedTools: ['Read'], destructiveOpsAllowed: false, actionBudget: 10 } },
       });
       const names = provider.executeCalls.map(t => (t.customTools ?? []).map(c => c.name));
-      expect(names[0]).toEqual(expect.arrayContaining(['create_routine', 'list_routines', 'stop_routine']));
+      expect(names[0]).toEqual(expect.arrayContaining(['create_routine', 'list_routines', 'stop_routine', 'github_api']));
       for (const n of names.slice(1)) expect(n).not.toContain('create_routine');
+      // A routine run is the owner's: it reads GitHub. A teammate or delegated task does not.
+      expect(names[2]).toContain('github_api');
+      expect(names[1]).not.toContain('github_api');
+      expect(names[3]).not.toContain('github_api');
     } finally {
       await orchestrator.shutdown().catch(() => { /* teardown is not under test */ });
       await fsp.rm(baseDir, { recursive: true, force: true }).catch(() => { /* temp dir */ });
