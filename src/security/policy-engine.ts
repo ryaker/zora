@@ -42,7 +42,7 @@ import {
   writePolicyFile,
 } from './policy-serializer.js';
 import { createLogger } from '../utils/logger.js';
-import { normalizeToolName, toolFilterMatches, isDriftSafeRead, isDriftSafeMemoryWrite } from './tool-names.js';
+import { normalizeToolName, toolFilterMatches, isDriftSafeRead, isDriftSafeMemoryWrite, isDriftSafeOwnRoutineCall } from './tool-names.js';
 import { isDriftSafeBrowserCall, isDriftExemptBrowserOpen, zoraBrowserToolName } from '../tools/browser/classify.js';
 
 function reversalKey(tool: string, input: Record<string, unknown>): string {
@@ -932,7 +932,9 @@ export class PolicyEngine {
               const driftExempt = driftAction === 'unknown'
                 && (isDriftSafeRead(toolName, input) || isDriftSafeBrowserCall(toolName, input)
                   || isDriftExemptBrowserOpen(toolName, input, mandate)
-                  || ownMemorySave);
+                  || ownMemorySave
+                  // #353: Zora's own report-only routines; gated by their own limits.
+                  || isDriftSafeOwnRoutineCall(toolName));
               // A call Richard approved moments ago in the PreToolUse gate (it
               // runs before this) has his yes; drift must not undo it. This is
               // a record of an approval, not a prediction, so a path that

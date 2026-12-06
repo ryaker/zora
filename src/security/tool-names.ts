@@ -250,6 +250,25 @@ export function isDriftSafeMemoryWrite(tool: string): boolean {
 }
 
 /**
+ * #353: Zora's own routine tools, for strict goal-drift mode. A chat job's
+ * mandate is a keyword set from the first message, and create_routine's
+ * input is a whole job prompt, so overlap is always low: live, "set up the
+ * weekday repo update" was refused five times as drift ("31% overlap, 3
+ * suspicious terms") and Zora fell silent. As with memory_save, these tools
+ * have gates of their own that do not depend on the goal: they are built only
+ * for the owner's tasks; a routine they make is report-only (does = "notify",
+ * enforced again at load), carries no grants, posts only back to the
+ * conversation it was made in, and can't replace or stop a routine the owner
+ * wrote; at most 20, a few runs an hour. Pinned to Zora's own server.
+ */
+export const DRIFT_SAFE_OWN_ROUTINE_TOOLS = ['create_routine', 'list_routines', 'stop_routine'] as const;
+
+export function isDriftSafeOwnRoutineCall(tool: string): boolean {
+  if (!toolFilterMatches(DRIFT_SAFE_OWN_ROUTINE_TOOLS, tool)) return false;
+  return !tool.includes('__') || toolFilterMatches([qualifyZoraToolName(normalizeToolName(tool))], tool);
+}
+
+/**
  * Leading verbs of a connector tool that only reads (`search_gmail_messages`,
  * `get_events`, `list_files`). Narrower than the scorer's read verbs on
  * purpose (review of #305): `fetch` takes any URL (an exfiltration path),

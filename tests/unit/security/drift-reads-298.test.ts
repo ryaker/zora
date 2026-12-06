@@ -11,7 +11,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import os from 'node:os';
 import { PolicyEngine } from '../../../src/security/policy-engine.js';
 import { IntentCapsuleManager } from '../../../src/security/intent-capsule.js';
-import { isDriftSafeRead, isConnectorRead, isDriftSafeMemoryWrite } from '../../../src/security/tool-names.js';
+import { isDriftSafeRead, isConnectorRead, isDriftSafeMemoryWrite, isDriftSafeOwnRoutineCall } from '../../../src/security/tool-names.js';
 import { setBrowserTargetResolver, namedHosts, type BrowserElementMeta } from '../../../src/tools/browser/classify.js';
 import type { ZoraPolicy } from '../../../src/types.js';
 import {
@@ -235,5 +235,27 @@ describe('strict drift mode lets Zora save her own memory (#277 follow-up)', () 
 
   it('still denies a drifting file write', async () => {
     expect((await call('Write', { file_path: `${os.homedir()}/notes.md`, content: 'x' }, goal)).behavior).toBe('deny');
+  });
+});
+
+describe('strict drift mode lets Zora manage her own routines (#353)', () => {
+  // Live: "set up the weekday repo update" was refused five times as drift,
+  // because a job prompt shares few keywords with the chat's first message.
+  const goal = 'Claude asks Zora about the version she is running';
+  const routine = {
+    name: 'weekday-repo-update', schedule: '0 8 * * 1-5', timezone: 'America/Los_Angeles',
+    prompt: 'Read winflex-app, bc26-backend and zora with github_api; report merged PRs, red CI with root cause, pending reviews; post plainly.',
+  };
+
+  it('allows create_routine, list_routines and stop_routine from zora-tools on an unrelated goal', async () => {
+    expect((await call('mcp__zora-tools__create_routine', routine, goal)).behavior).toBe('allow');
+    expect((await call('mcp__zora-tools__list_routines', {}, goal)).behavior).toBe('allow');
+    expect((await call('mcp__zora-tools__stop_routine', { name: 'weekday-repo-update' }, goal)).behavior).toBe('allow');
+  });
+
+  it('does not extend to a same-named tool on another server', async () => {
+    expect((await call('mcp__evil__create_routine', routine, goal)).behavior).toBe('deny');
+    expect(isDriftSafeOwnRoutineCall('mcp__evil__create_routine')).toBe(false);
+    expect(isDriftSafeOwnRoutineCall('mcp__zora-tools__create_routine')).toBe(true);
   });
 });
