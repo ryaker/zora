@@ -103,6 +103,9 @@ describe('routine tools (#353)', () => {
     expect(res['error']).toMatch(/written by the owner/);
     const stop = await tool(tools, 'stop_routine').handler({ name: 'deploy' }) as Record<string, unknown>;
     expect(stop['error']).toMatch(/written by the owner/);
+    // The owner's prompt stays in the owner's file (#353).
+    const listed = await tool(tools, 'list_routines').handler({}) as { routines: Array<Record<string, unknown>> };
+    expect(listed.routines.find((r) => r['name'] === 'deploy')).not.toHaveProperty('prompt');
     const raw = smol.parse(await fs.readFile(path.join(dir, 'deploy.toml'), 'utf8')) as { routine: Record<string, unknown> };
     expect(raw.routine['grants']).toBeDefined();
     expect(manager.isLoaded('deploy')).toBe(true);
@@ -117,7 +120,7 @@ describe('routine tools (#353)', () => {
 
     const listed = await tool(tools, 'list_routines').handler({}) as { routines: Array<Record<string, unknown>> };
     expect(listed.routines).toHaveLength(1);
-    expect(listed.routines[0]).toMatchObject({ name: 'daily', schedule: '30 9 * * *', created_by: 'zora', running: true });
+    expect(listed.routines[0]).toMatchObject({ name: 'daily', schedule: '30 9 * * *', created_by: 'zora', running: true, prompt: 'two' });
 
     const stopped = await tool(tools, 'stop_routine').handler({ name: 'daily' }) as Record<string, unknown>;
     expect(stopped['ok']).toBe(true);

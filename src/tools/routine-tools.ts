@@ -227,7 +227,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
 
   const list: CustomToolDefinition = {
     name: LIST_ROUTINES_TOOL_NAME,
-    description: 'List scheduled routines: name, schedule, time zone, where results go, whether you created it, and whether it is running now.',
+    description: 'List scheduled routines: name, schedule, time zone, where results go, whether you created it, whether it is running now, and (for routines you created) the prompt each run follows.',
     input_schema: { type: 'object', properties: {} },
     handler: async (): Promise<unknown> => {
       const files = await readRoutineFiles(dir);
@@ -241,6 +241,10 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
           created_by: r.routine['created_by'] === 'zora' ? 'zora' : 'owner',
           expires: manager.expiresAt?.(String(r.routine['name']))?.toISOString() ?? (r.routine['expires'] !== undefined ? String(r.routine['expires']) : null),
           posts_to: describeTarget(isValidPostTo(r.routine['post_to']) ? r.routine['post_to'] : undefined),
+          // #353: Zora could see her routine's schedule but not its prompt, so a test
+          // run had to guess the wording. Only her own routines: a hand-written one's
+          // prompt stays in the owner's file.
+          ...(r.routine['created_by'] === 'zora' && typeof r.task['prompt'] === 'string' ? { prompt: r.task['prompt'] } : {}),
         })),
       };
     },

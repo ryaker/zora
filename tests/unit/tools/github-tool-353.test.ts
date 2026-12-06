@@ -1,6 +1,6 @@
 /** #353: read-only, authenticated GitHub reads. */
 import { describe, it, expect, vi } from 'vitest';
-import { createGithubTool } from '../../../src/tools/github-tool.js';
+import { failureExcerpt, createGithubTool } from '../../../src/tools/github-tool.js';
 import { NOTIFY_ROUTINE_TOOLS, toolFilterMatches, isDriftSafeRead } from '../../../src/security/tool-names.js';
 import { isOwnerDefaultTool } from '../../../src/channels/owner-defaults.js';
 
@@ -51,6 +51,24 @@ describe('github_api (#353)', () => {
     const out = String(await tool.handler({ endpoint: '/repos/a/b/actions/jobs/1/logs' }));
     expect(out).toContain('root cause here');
     expect(out).toContain('truncated="last');
+  });
+
+  it('a cut log still carries failure lines from above the tail (#353)', async () => {
+    const log = 'TAP version 13\nok 1 - fine\nnot ok 2 - observability emits span\n  AssertionError: expected 3 to be 4\n' + 'ok 9 - fine\n'.repeat(5_000);
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(log, { status: 200, headers: { 'content-type': 'text/plain' } }));
+    const tool = createGithubTool({ token: async () => 'tok', fetchImpl: fetchImpl as unknown as typeof fetch });
+    const out = String(await tool.handler({ endpoint: '/repos/a/b/actions/jobs/1/logs' }));
+    expect(out).toContain('not ok 2 - observability emits span');
+    expect(out).toContain('expected 3 to be 4');
+    expect(out).toContain('plus failure lines from earlier');
+    expect(out).not.toContain('TAP version 13');
+  });
+
+  it('failureExcerpt keeps only failure lines with context, within its cap', () => {
+    const text = ['a', 'b', 'not ok 1 - x', 'c', 'd', 'e', 'f', 'Error: boom', 'g'].join('\n');
+    expect(failureExcerpt(text)).toBe('b\nnot ok 1 - x\nc\nd\n…\nf\nError: boom\ng\n');
+    expect(failureExcerpt('not ok 1\n'.repeat(1000), 100).length).toBeLessThanOrEqual(100);
+    expect(failureExcerpt('all good\nok 1\n')).toBe('');
   });
 
   it('says how to fix a missing login, and explains a 404', async () => {

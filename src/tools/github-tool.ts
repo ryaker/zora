@@ -37,6 +37,29 @@ const MAX_JSON_CHARS = 40_000;
 /** Logs keep their tail: a failure's cause is almost always at the end. */
 const MAX_LOG_CHARS = 30_000;
 const TIMEOUT_MS = 30_000;
+/**
+ * #353: a test runner's summary can sit far above the log's tail (node:test prints
+ * the "not ok" lines first and 270 "ok" lines after), so a cut log also carries the
+ * lines that name failures, with a little context, up to this many characters.
+ */
+const MAX_FAILURE_CHARS = 10_000;
+const FAILURE_LINE = /(^|\s)(not ok \d|FAIL\b|✗|✖|×|AssertionError|Error:|##\[error\]|failed\b)/;
+
+/** Lines that name a failure, each with one line before and two after, oldest first. */
+export function failureExcerpt(text: string, maxChars = MAX_FAILURE_CHARS): string {
+  const lines = text.split('\n');
+  const keep = new Set<number>();
+  lines.forEach((l, i) => { if (FAILURE_LINE.test(l)) for (let j = i - 1; j <= i + 2; j++) if (j >= 0 && j < lines.length) keep.add(j); });
+  let out = '';
+  let prev = -2;
+  for (const i of [...keep].sort((a, b) => a - b)) {
+    const piece = (i !== prev + 1 && out ? '…\n' : '') + lines[i] + '\n';
+    if (out.length + piece.length > maxChars) break;
+    out += piece;
+    prev = i;
+  }
+  return out;
+}
 
 /**
  * Read paths only. Anything else is refused before a request is made, so a
@@ -166,7 +189,13 @@ export function createGithubTool(opts: GithubToolOptions = {}): CustomToolDefini
         return wrap(cut ? body.slice(0, MAX_JSON_CHARS) : body, `path="${pathPart}"${cut ? ` truncated="first ${MAX_JSON_CHARS} of ${body.length} chars; use per_page or a narrower path"` : ''}`);
       }
       const cut = text.length > MAX_LOG_CHARS;
-      return wrap(cut ? text.slice(-MAX_LOG_CHARS) : text, `path="${pathPart}"${cut ? ` truncated="last ${MAX_LOG_CHARS} of ${text.length} chars"` : ''}`);
+      if (!cut) return wrap(text, `path="${pathPart}"`);
+      const head = text.slice(0, -MAX_LOG_CHARS);
+      const failures = failureExcerpt(head);
+      const body = failures
+        ? `--- failure lines from the part of the log before the tail ---\n${failures}--- last ${MAX_LOG_CHARS} chars ---\n${text.slice(-MAX_LOG_CHARS)}`
+        : text.slice(-MAX_LOG_CHARS);
+      return wrap(body, `path="${pathPart}" truncated="last ${MAX_LOG_CHARS} of ${text.length} chars${failures ? ', plus failure lines from earlier' : ''}"`);
     },
   };
 }
