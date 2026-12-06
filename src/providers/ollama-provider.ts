@@ -56,6 +56,13 @@ import { toolOutputImages, toolOutputText, type ToolOutput } from '../utils/imag
 
 const log = createLogger('ollama-provider');
 
+/**
+ * #353: a tool refused this many times in one task stops being offered; the
+ * model is told to answer. Live, Zora retried a drift-refused create_routine
+ * until 30 turns ran out, and the person got only "Sorry, that failed".
+ */
+const MAX_DENIALS_PER_TOOL = 3;
+
 /** Turn budget when neither the task nor config.toml sets max_turns. */
 const DEFAULT_MAX_TURNS = 50;
 
@@ -339,12 +346,16 @@ export class OllamaProvider implements LLMProvider {
     const maxTurns = task.maxTurns ?? this._config.max_turns ?? DEFAULT_MAX_TURNS;
     let sendTools = tools.size > 0;
     let fullText = '';
+    /** #353: refusals per tool in this task. */
+    const denials = new Map<string, number>();
+    /** #353: set when a refusal repeats; the next turn has no tools and must answer. */
+    let mustAnswer = false;
 
     try {
       for (let turn = 1; turn <= maxTurns; turn++) {
         yield this._event('turn.start', { turn });
 
-        const reply = yield* this._chatOnce(model, messages, sendTools ? tools : null, abortController.signal);
+        const reply = yield* this._chatOnce(model, messages, sendTools && !mustAnswer ? tools : null, abortController.signal);
         if (reply.kind === 'images_unsupported') {
           // #338: Ollama said the model can't take images after all (it did
           // not report capabilities). Try vision_model; failing that, replace
@@ -395,6 +406,17 @@ export class OllamaProvider implements LLMProvider {
           const out = yield* this._runToolCall(call, toolUseId, tools, chain, task);
           messages.push({ role: 'tool', tool_name: call.function.name, content: toolOutputText(out) });
           toolImages.push(...toolOutputImages(out));
+          if (typeof out === 'string' && out.startsWith('Denied: ')) {
+            denials.set(call.function.name, (denials.get(call.function.name) ?? 0) + 1);
+          }
+        }
+        // #353: the same refusal again won't change; stop offering tools and
+        // have the model tell the person what it tried and what blocked it.
+        const stuck = [...denials.entries()].find(([, n]) => n >= MAX_DENIALS_PER_TOOL);
+        if (stuck && !mustAnswer) {
+          mustAnswer = true;
+          log.warn({ jobId: task.jobId, tool: stuck[0], denials: stuck[1] }, 'Tool refused repeatedly; asking for a final answer');
+          messages.push({ role: 'user', content: refusedRepeatedlyNote(stuck[0], stuck[1]) });
         }
         // #338: images from tools go to the model on a user message of their
         // own after the tool results (Ollama's templates render images on user
@@ -760,3 +782,11 @@ function stripImages(messages: OllamaMessage[], model: string): void {
     delete m.images;
   }
 }
+
+/** #353: shown to the model after the same tool is refused repeatedly. */
+export function refusedRepeatedlyNote(tool: string, times: number): string {
+  return `[Zora runtime] ${tool} was refused ${times} times in this task, and retrying won't change that. `
+    + 'Tools are off for this turn. Reply now: say what you were trying to do, the refusal reason you were given, '
+    + 'and what would unblock it (who has to change what). Do not claim it was done.';
+}
+
