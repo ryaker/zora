@@ -46,6 +46,8 @@ async function collect(gen: AsyncGenerator<AgentEvent>): Promise<AgentEvent[]> {
 
 afterEach(() => vi.unstubAllGlobals());
 
+const echoDenied = { tool_calls: [{ function: { name: 'Bash', arguments: { command: 'echo "Denied: not really"' } } }] };
+
 describe('Ollama loop after repeated refusals (#353)', () => {
   it('stops offering tools after the third refusal of one tool and gets an answer', async () => {
     const bodies = scriptOllama([], write);
@@ -54,9 +56,31 @@ describe('Ollama loop after repeated refusals (#353)', () => {
     expect(deny).toHaveBeenCalledTimes(3);
     expect(bodies).toHaveLength(4);
     expect(bodies[3]!['tools']).toBeUndefined();
+    const msgs = bodies[3]!['messages'] as Array<{ role: string; content: string }>;
+    const note = msgs.filter((m) => m.role === 'user').pop()!.content;
+    expect(note).toMatch(/Write was refused 3 times/);
+    expect(note).toMatch(/refusal reason/);
+    expect(note).toMatch(/what would unblock it/);
+    expect(note).toMatch(/Do not claim it was done/);
     const done = events.find((e) => e.type === 'done');
     expect((done!.content as { text: string }).text).toMatch(/refused/);
     expect(events.find((e) => e.type === 'error')).toBeUndefined();
   });
 
+
+  it('an allowed tool whose output starts with "Denied:" is not counted as a refusal', async () => {
+    const bodies = scriptOllama([echoDenied, echoDenied, echoDenied, { content: 'all fine' }], { content: 'all fine' });
+    const allow = vi.fn(async () => ({ behavior: 'allow' as const }));
+    const policy = {
+      filesystem: { allowed_paths: [os.tmpdir()], denied_paths: [], resolve_symlinks: false, follow_symlinks: false },
+      shell: { mode: 'allowlist', allowed_commands: ['echo'], denied_commands: [], split_chained_commands: true, max_execution_time: '1m', sandbox: 'off' },
+      actions: { reversible: [], irreversible: [], always_flag: [] },
+      network: { allowed_domains: [], denied_domains: [], max_request_size: '1mb' },
+    } as never;
+    const events = await collect(new OllamaProvider({ config, policy, cwd: os.tmpdir() }).execute(task(allow)));
+    const tools = bodies.map((b) => b['tools'] !== undefined);
+    expect(tools.slice(0, 4)).toEqual([true, true, true, true]);
+    expect((bodies[3]!['messages'] as Array<{ role: string; content: string }>).some((m) => m.content?.includes('[Zora runtime]'))).toBe(false);
+    expect((events.find((e) => e.type === 'done')!.content as { text: string }).text).toBe('all fine');
+  });
 });

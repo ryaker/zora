@@ -403,10 +403,12 @@ export class OllamaProvider implements LLMProvider {
         const toolImages: ImageInput[] = [];
         for (const [i, call] of reply.toolCalls.entries()) {
           const toolUseId = `call_ollama_${task.jobId}_${turn}_${i}`;
-          const out = yield* this._runToolCall(call, toolUseId, tools, chain, task);
+          const outcome = { denied: false };
+          const out = yield* this._runToolCall(call, toolUseId, tools, chain, task, outcome);
           messages.push({ role: 'tool', tool_name: call.function.name, content: toolOutputText(out) });
           toolImages.push(...toolOutputImages(out));
-          if (typeof out === 'string' && out.startsWith('Denied: ')) {
+          // The chain's verdict, not the output text: a tool may print "Denied:".
+          if (outcome.denied) {
             denials.set(call.function.name, (denials.get(call.function.name) ?? 0) + 1);
           }
         }
@@ -528,6 +530,8 @@ export class OllamaProvider implements LLMProvider {
     tools: Map<string, OllamaTool>,
     chain: ToolChain,
     task: TaskContext,
+    /** #353: set when the enforcement chain refused the call. */
+    outcome?: { denied: boolean },
   ): AsyncGenerator<AgentEvent, ToolOutput> {
     const name = call.function.name;
     const rawArgs = parseArguments(call.function.arguments);
@@ -547,6 +551,7 @@ export class OllamaProvider implements LLMProvider {
     yield this._event('tool_call', { toolCallId: toolUseId, tool: chainName, arguments: args });
 
     if (!auth.allowed) {
+      if (outcome) outcome.denied = true;
       log.warn({ jobId: task.jobId, tool: chainName, layer: auth.layer }, 'Tool call denied');
       yield this._event('tool_result', { toolCallId: toolUseId, error: auth.reason });
       yield this._event('tool.end', { toolCallId: toolUseId, tool: chainName, error: auth.reason });
