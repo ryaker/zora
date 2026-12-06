@@ -90,7 +90,7 @@ export function createGithubTool(opts: GithubToolOptions = {}): CustomToolDefini
     name: GITHUB_TOOL_NAME,
     description: [
       'Read GitHub with the owner\'s own login, including private repos. GET only; it cannot push, merge, comment or change anything.',
-      'path is a REST API path, e.g. /repos/OWNER/REPO/pulls, /repos/OWNER/REPO/pulls/123, /repos/OWNER/REPO/commits,',
+      'endpoint is a REST API path, e.g. /repos/OWNER/REPO/pulls, /repos/OWNER/REPO/pulls/123, /repos/OWNER/REPO/commits,',
       '/repos/OWNER/REPO/actions/runs?branch=main, /repos/OWNER/REPO/actions/runs/RUN_ID/jobs,',
       '/repos/OWNER/REPO/actions/jobs/JOB_ID/logs (returns the end of the log), /search/issues (query q="repo:OWNER/REPO is:pr is:open review-requested:USER").',
       'Allowed: /repos/..., /search/issues, /search/commits, /user, /user/repos, /orgs/ORG/repos, /notifications.',
@@ -98,18 +98,22 @@ export function createGithubTool(opts: GithubToolOptions = {}): CustomToolDefini
     input_schema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'API path starting with /, e.g. /repos/ryaker/zora/pulls.' },
+        // #353: named `endpoint`, not `path`. The SEC-10 capability-token check reads any
+        // `path` argument as a filesystem path, so on the live daemon every call was
+        // refused ("Path /repos/... is not in token's allowed paths"). This is a URL path
+        // under api.github.com, checked by ALLOWED_PATH below, never a file.
+        endpoint: { type: 'string', description: 'API path starting with /, e.g. /repos/ryaker/zora/pulls.' },
         query: {
           type: 'object',
           description: 'Query parameters, e.g. {"state":"open","per_page":"30"}.',
           additionalProperties: { type: 'string' },
         },
       },
-      required: ['path'],
+      required: ['endpoint'],
     },
     handler: async (input: Record<string, unknown>): Promise<unknown> => {
-      const rawPath = typeof input['path'] === 'string' ? input['path'].trim() : '';
-      // A query string in path is moved to `query`, so the path check sees the path only.
+      const rawPath = typeof input['endpoint'] === 'string' ? input['endpoint'].trim() : '';
+      // A query string in endpoint is moved to `query`, so the path check sees the path only.
       const [pathPart, inlineQuery] = rawPath.split('?', 2) as [string, string | undefined];
       if (!ALLOWED_PATH.test(pathPart) || pathPart.includes('..')) {
         return { error: `path "${pathPart.slice(0, 200)}" is not an allowed read path (see the tool description)` };
