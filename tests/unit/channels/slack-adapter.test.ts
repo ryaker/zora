@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SlackAdapter, type SlackSocket, type SlackWeb } from '../../../src/channels/slack/slack-adapter.js';
+import { SlackAdapter, chunk, type SlackSocket, type SlackWeb } from '../../../src/channels/slack/slack-adapter.js';
 import type { ChannelMessage } from '../../../src/types/channel.js';
 
 function setup() {
@@ -103,5 +103,25 @@ describe('slackProxyAgent (#235)', () => {
     const { slackProxyAgent } = await import('../../../src/channels/slack/slack-adapter.js');
     expect(slackProxyAgent({ HTTPS_PROXY: 'http://x:y@localhost:10255' })).toBeDefined();
     expect(slackProxyAgent({ https_proxy: 'http://localhost:10255' })).toBeDefined();
+  });
+});
+
+describe('chunk (#353)', () => {
+  it('splits a long report at line breaks, never inside a link', () => {
+    const line = '• <https://github.com/BlockCopy26/bc26-backend/pull/2683|#2683> redis duplicate client destroyed';
+    const text = Array.from({ length: 80 }, () => line).join('\n');
+    const parts = chunk(text, 3500);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const p of parts) {
+      expect(p.length).toBeLessThanOrEqual(3500);
+      for (const l of p.split('\n')) expect(l).toBe(line);
+    }
+    expect(parts.join('\n')).toBe(text);
+  });
+
+  it('falls back to a space, then a hard cut', () => {
+    expect(chunk('aaaa bbbb cccc', 10)).toEqual(['aaaa bbbb', 'cccc']);
+    expect(chunk('x'.repeat(25), 10)).toEqual(['x'.repeat(10), 'x'.repeat(10), 'x'.repeat(5)]);
+    expect(chunk('short', 10)).toEqual(['short']);
   });
 });

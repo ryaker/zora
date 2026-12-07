@@ -541,9 +541,22 @@ function remember(set: Set<string>, value: string, limit: number): void {
   }
 }
 
-function chunk(text: string): string[] {
-  if (text.length <= MAX_CHUNK) return [text];
+/**
+ * #353: split at a line break (else a space) so a long report doesn't break a
+ * word or a <url|label> link in two; a hard cut only when neither is in the
+ * second half of the chunk.
+ */
+export function chunk(text: string, max = MAX_CHUNK): string[] {
   const out: string[] = [];
-  for (let i = 0; i < text.length; i += MAX_CHUNK) out.push(text.slice(i, i + MAX_CHUNK));
+  let rest = text;
+  while (rest.length > max) {
+    const window = rest.slice(0, max);
+    let cut = window.lastIndexOf('\n');
+    if (cut < max / 2) cut = window.lastIndexOf(' ');
+    if (cut < max / 2) cut = max;
+    out.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).replace(/^[\n ]/, '');
+  }
+  out.push(rest);
   return out;
 }
