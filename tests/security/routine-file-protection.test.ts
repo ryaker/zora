@@ -80,9 +80,9 @@ describe('#368 Linux (bwrap) mounts routines read-only even when absent', () => 
 
   it('a bind whose child is literally named "..project" still contains it', () => {
     const dir = mk();
-    const bind = path.join(fs.realpathSync(dir), '..project');
+    const bind = path.join(fs.realpathSync(dir), 'writable');
     fs.mkdirSync(bind);
-    const routines = path.join(bind, 'routines');
+    const routines = path.join(bind, '..project', 'routines');
     const args = bwrapArgs({ allowWrite: [bind], denyWrite: [routines], denyRead: [], network: true });
     expect(roBinds(args)).toContainEqual([routines, routines]);
     // And a sibling outside the bind is still not contained.
