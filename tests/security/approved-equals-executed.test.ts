@@ -14,7 +14,7 @@ import { ToolHookRunner } from '../../src/hooks/tool-hook-runner.js';
 import { SecretRedactHook } from '../../src/hooks/built-in/secret-redact.js';
 import { ShellSafetyHook } from '../../src/hooks/built-in/shell-safety.js';
 import { LOCAL_BUILTIN_TOOLS } from '../../src/tools/local-builtin-tools.js';
-import { wrapShellCommand, buildShellSandboxSpec } from '../../src/security/shell-sandbox.js';
+import { wrapShellCommand, bwrapArgs, seatbeltProfile, type ShellSandboxSpec } from '../../src/security/shell-sandbox.js';
 
 const bash = LOCAL_BUILTIN_TOOLS.find((t) => t.name === 'Bash')!;
 
@@ -68,7 +68,7 @@ async function approveAndLaunch(command: string, wrapShell?: Wrap) {
   return { auth, approved, launches: [...spawned] };
 }
 
-const spec = buildShellSandboxSpec(undefined);
+const spec: ShellSandboxSpec = { allowWrite: [], denyWrite: [], denyRead: [], network: false };
 const realWrap: Wrap = (cmd) => wrapShellCommand(cmd, spec, 'off');
 // Seatbelt/bwrap argv shapes, selected deterministically on any host.
 const darwinWrap: Wrap = (cmd) => wrapShellCommand(cmd, spec, 'auto', 'darwin', () => '/usr/bin/sandbox-exec');
@@ -84,22 +84,20 @@ describe('#365 approved shell command === executed shell command', () => {
     '  echo  leading-and-trailing-space  ',
     "echo 'it'\\''s'",
   ];
-  const launchers: Array<[string, Wrap | undefined]> = [
-    ['default launcher', undefined],
-    ['wrapShell (sandbox off)', realWrap],
-    ['wrapShell (seatbelt argv)', darwinWrap],
-    ['wrapShell (bwrap argv)', linuxWrap],
+  const launchers: Array<[string, Wrap | undefined, string, string[]]> = [
+    ['default launcher', undefined, 'bash', []],
+    ['wrapShell (sandbox off)', realWrap, 'bash', []],
+    ['wrapShell (seatbelt argv)', darwinWrap, '/usr/bin/sandbox-exec', ['-p', seatbeltProfile(spec), 'bash']],
+    ['wrapShell (bwrap argv)', linuxWrap, '/usr/bin/bwrap', [...bwrapArgs(spec), 'bash']],
   ];
-  for (const [label, wrap] of launchers) {
+  for (const [label, wrap, file, prefix] of launchers) {
     for (const cmd of cases) {
       it(`${label}: spawn receives the approved bytes: ${JSON.stringify(cmd)}`, async () => {
         const r = await approveAndLaunch(cmd, wrap);
         expect(r.auth.allowed).toBe(true);
         expect(r.approved).toEqual([cmd]);
-        expect(r.launches).toHaveLength(1);
+        expect(r.launches).toEqual([{ file, args: [...prefix, '-c', cmd] }]);
         expect(Buffer.from(shellPayload(r.launches[0]!)).equals(Buffer.from(cmd))).toBe(true);
-        // Exactly one copy of the command in argv: nothing else carries a second one.
-        expect(r.launches[0]!.args.filter((a) => a === cmd)).toHaveLength(1);
       });
     }
   }
