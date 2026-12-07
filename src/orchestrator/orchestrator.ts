@@ -1439,6 +1439,7 @@ export class Orchestrator {
     // Channel capability enforcement (INVARIANT-1, INVARIANT-2)
     if (options.channelContext) {
       const { capability } = options.channelContext;
+      taskContext.channelCapability = capability; // #364: persisted so a resume re-applies the gate
       // Override action budget with channel capability budget
       if (capability.actionBudget > 0) {
         taskContext.maxTurns = capability.actionBudget;
@@ -2440,9 +2441,19 @@ export class Orchestrator {
     const resumeCapToken = createCapabilityToken(resumeJobId, this._policy, (context.toolAllowlist?.length || context.grants?.length) ? { ...(context.toolAllowlist?.length ? { allowedTools: context.toolAllowlist } : {}), ...(context.grants?.length ? { grants: context.grants } : {}) } : undefined);
     this._activeTokens.set(resumeJobId, resumeCapToken);
 
+    // #364: a resumed task keeps its original channel limits. The gate is rebuilt
+    // from the persisted CapabilitySet; a channel/team-origin task whose capability
+    // was not recorded (older queue entry) is denied every tool, never widened.
+    const resumeBase = this._buildTokenAwareCanUseTool(resumeJobId, context.origin ?? UNKNOWN_ORIGIN);
+    const channelOrigin = /^(channel|team):/.test(context.origin?.label ?? '');
+    const resumeCanUse = context.channelCapability
+      ? buildChannelCanUseTool(context.channelCapability, resumeBase, { connectorServers: Object.keys(this._config.mcp?.servers ?? {}) })
+      : channelOrigin
+        ? async () => ({ behavior: 'deny' as const, message: 'Channel permissions for this recovered task were not recorded; refusing to run it with wider access.' })
+        : resumeBase;
     const resumeContext: TaskContext = {
       ...context,
-      canUseTool: this._buildTokenAwareCanUseTool(resumeJobId, context.origin ?? UNKNOWN_ORIGIN),
+      canUseTool: this._observeDenials(resumeCanUse),
       // #279: connectors come from current config, never from the persisted
       // context (the retry queue strips them because they carry secrets).
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
