@@ -65,8 +65,8 @@ export const PASSED_ENV = [
 /** Credential locations, matching SensitiveFileGuard's directory list. */
 const CREDENTIAL_DIRS = ['.gnupg', '.aws', '.azure', '.config/gcloud', '.password-store', 'Library/Keychains', '.docker', '.kube', '.netrc'];
 
-/** Zora's own files a command must never write, relative to a Zora dir. */
-const CONTROL_ENTRIES = ['audit', 'state', 'policy.toml', 'config.toml', 'config', 'memory', 'agent-reputation', 'secrets.enc', 'workspace/SOUL.md'];
+/** Zora's own files a command must never write, relative to a Zora dir. `routines` (#368): a routine TOML carries `grants`, which skip approvals, so a shell write there would mint privilege. */
+const CONTROL_ENTRIES = ['audit', 'state', 'policy.toml', 'config.toml', 'config', 'memory', 'agent-reputation', 'routines', 'secrets.enc', 'workspace/SOUL.md'];
 
 function expandHome(p: string): string {
   if (p === '~') return os.homedir();
