@@ -77,13 +77,21 @@ function expandHome(p: string): string {
 /**
  * Resolve symlinks for paths that exist (macOS `/tmp` → `/private/tmp`, and a
  * symlinked allowed dir must be named by its target for Seatbelt to match).
- * Paths that do not exist yet are kept as written.
+ * A path that does not exist yet is resolved through its deepest existing
+ * ancestor, so a missing control entry under a symlinked dir gets the same
+ * canonical form as the (canonicalized) writable bind that contains it (#368).
  */
 function real(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
+  const abs = path.resolve(p);
+  const rest: string[] = [];
+  for (let cur = abs; ; cur = path.dirname(cur)) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest);
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      rest.unshift(path.basename(cur));
+    }
   }
 }
 

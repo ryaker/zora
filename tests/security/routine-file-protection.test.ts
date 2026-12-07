@@ -91,6 +91,24 @@ describe('#368 Linux (bwrap) mounts routines read-only even when absent', () => 
     expect(fs.existsSync(outside)).toBe(false);
   });
 
+  it('missing routines dir under a symlinked ancestor is canonicalized, created and ro-bound', () => {
+    const base = fs.realpathSync(mk());
+    const target = path.join(base, 'target');
+    const link = path.join(base, 'link');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, link); // explicit symlink: no reliance on the runner's /tmp layout
+    const spec = buildShellSandboxSpec(
+      { filesystem: { allowed_paths: [link], denied_paths: [], resolve_symlinks: false, follow_symlinks: false } } as never,
+      [link],
+    );
+    const routines = path.join(target, 'routines');
+    expect(spec.denyWrite).toContain(routines);
+    expect(spec.denyWrite).not.toContain(path.join(link, 'routines'));
+    const args = bwrapArgs(spec);
+    expect(fs.statSync(routines).isDirectory()).toBe(true);
+    expect(roBinds(args)).toContainEqual([routines, routines]);
+  });
+
   it('does not create control dirs outside any writable bind', () => {
     const dir = mk();
     const spec = { allowWrite: [], denyWrite: [path.join(fs.realpathSync(dir), 'routines')], denyRead: [], network: true };
