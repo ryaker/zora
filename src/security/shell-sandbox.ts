@@ -196,7 +196,8 @@ export function seatbeltProfile(spec: ShellSandboxSpec): string {
  * earlier ones: read-only root, writable allowed dirs, then read-only control
  * files and empty overlays on secret locations. Only existing paths can be
  * mounted, so a control entry that does not exist yet is not protected here
- * if it would sit inside an allowed dir. Zora creates all of them at boot.
+ * if it would sit inside an allowed dir, so directory-like entries inside a
+ * writable bind are created here first (see below).
  */
 export function bwrapArgs(spec: ShellSandboxSpec): string[] {
   const exists = (p: string) => fs.existsSync(p);
@@ -205,6 +206,19 @@ export function bwrapArgs(spec: ShellSandboxSpec): string[] {
   // (API keys) or open its files through /proc/<pid>/root.
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent'];
   for (const p of spec.allowWrite.filter(exists)) args.push('--bind', p, p);
+  // #368: a missing control directory inside a writable bind cannot be mounted
+  // read-only, so a command could create it (e.g. routines/) with content the
+  // daemon later trusts. Create it first so the ro-bind below applies, and fail
+  // closed if that is impossible. One-shot boot does not create these itself.
+  for (const p of spec.denyWrite) {
+    if (exists(p) || path.extname(p) !== '') continue;
+    if (!spec.allowWrite.some((w) => p === w || p.startsWith(w + path.sep))) continue;
+    try {
+      fs.mkdirSync(p, { recursive: true });
+    } catch (err) {
+      throw new Error(`Cannot protect ${p} in the shell sandbox (could not create it): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   for (const p of spec.denyWrite.filter(exists)) args.push('--ro-bind', p, p);
   for (const p of spec.denyRead.filter(exists)) {
     if (isDir(p)) args.push('--tmpfs', p);

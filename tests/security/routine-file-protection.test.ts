@@ -3,10 +3,11 @@
  * that later runs as the owner. A shell command must not be able to write one,
  * or a hijacked task could mint privilege for a future run. Must not be weakened.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildShellSandboxSpec, seatbeltProfile } from '../../src/security/shell-sandbox.js';
+import { buildShellSandboxSpec, seatbeltProfile, bwrapArgs } from '../../src/security/shell-sandbox.js';
 
 describe('#368 shell sandbox protects routine definitions', () => {
   const dir = path.join(os.tmpdir(), 'zora-368-home');
@@ -23,5 +24,47 @@ describe('#368 shell sandbox protects routine definitions', () => {
 
   it('the generated Seatbelt profile carries the routines deny', () => {
     expect(seatbeltProfile(spec)).toContain('routines');
+  });
+});
+
+describe('#368 Linux (bwrap) mounts routines read-only even when absent', () => {
+  const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zora-368-bwrap-'));
+  const roBinds = (a: string[]) => a.flatMap((x, i) => (x === '--ro-bind' ? [[a[i + 1], a[i + 2]]] : []));
+
+  it('creates the missing routines dir and ro-binds exactly that path', () => {
+    const dir = mk();
+    const routines = fs.realpathSync(dir) + path.sep + 'routines';
+    expect(fs.existsSync(routines)).toBe(false);
+    const spec = buildShellSandboxSpec(
+      { filesystem: { allowed_paths: [dir], denied_paths: [], resolve_symlinks: false, follow_symlinks: false } } as never,
+      [dir],
+    );
+    const args = bwrapArgs(spec);
+    expect(fs.statSync(routines).isDirectory()).toBe(true);
+    expect(roBinds(args)).toContainEqual([routines, routines]);
+    // The ro-bind must come after the writable bind of its parent to overlay it.
+    const bindIdx = args.findIndex((x, i) => x === '--bind' && args[i + 1] === fs.realpathSync(dir));
+    const roIdx = args.findIndex((x, i) => x === '--ro-bind' && args[i + 1] === routines);
+    expect(bindIdx).toBeGreaterThanOrEqual(0);
+    expect(roIdx).toBeGreaterThan(bindIdx);
+  });
+
+  it('fails closed when the directory cannot be created', () => {
+    const dir = mk();
+    const real = fs.realpathSync(dir);
+    const spec = { allowWrite: [real], denyWrite: [path.join(real, 'routines')], denyRead: [], network: true };
+    const spy = vi.spyOn(fs, 'mkdirSync').mockImplementation(() => { throw new Error('EACCES'); });
+    try {
+      expect(() => bwrapArgs(spec)).toThrow(/Cannot protect/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not create control dirs outside any writable bind', () => {
+    const dir = mk();
+    const spec = { allowWrite: [], denyWrite: [path.join(fs.realpathSync(dir), 'routines')], denyRead: [], network: true };
+    bwrapArgs(spec);
+    expect(fs.existsSync(path.join(dir, 'routines'))).toBe(false);
   });
 });
