@@ -7,7 +7,7 @@
  * policy decision would cover a different command than the one executed.
  * Like tool-enforcement.test.ts, this must not be weakened.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { authorizeToolCall, type ToolChain } from '../../src/tools/enforced-tool-call.js';
 import { buildSdkHooks } from '../../src/hooks/sdk-hook-bridge.js';
 import { ToolHookRunner } from '../../src/hooks/tool-hook-runner.js';
@@ -31,24 +31,48 @@ function chain(seenByCanUse: string[]): ToolChain {
   } as unknown as ToolChain;
 }
 
-/** Authorise, then run the Bash tool with a spying launcher; returns what each stage saw. */
-async function approveAndLaunch(command: string) {
+/** Every spawn() the Bash tool makes; the subprocess boundary is mocked, so no fixture command ever runs. */
+const spawned: Array<{ file: string; args: string[] }> = [];
+vi.mock('node:child_process', async (orig) => {
+  const actual = await orig<typeof import('node:child_process')>();
+  const { EventEmitter } = await import('node:events');
+  return {
+    ...actual,
+    spawn: (file: string, args: string[]) => {
+      spawned.push({ file, args });
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => child.emit('close', 0, null));
+      return child;
+    },
+  };
+});
+beforeEach(() => { spawned.length = 0; });
+
+/** The `-c` payload of a recorded launch: the string a shell would actually be handed. */
+const shellPayload = (l: { args: string[] }) => l.args[l.args.lastIndexOf('-c') + 1]!;
+
+type Wrap = (cmd: string) => { file: string; args: string[]; env: NodeJS.ProcessEnv };
+
+/**
+ * Authorise, then dispatch through the production Bash tool. Only child_process.spawn
+ * is mocked: `launches` is the exact file/argv production hands to spawn.
+ * wrapShell undefined = the tool's default (unsandboxed) launch path.
+ */
+async function approveAndLaunch(command: string, wrapShell?: Wrap) {
   const approved: string[] = [];
   const auth = await authorizeToolCall(chain(approved), 'Bash', { command }, 'tu-1');
-  if (!auth.allowed) return { auth, approved, launched: [] as string[], bashC: [] as string[] };
-  const launched: string[] = [];
-  const bashC: string[] = [];
-  const spec = buildShellSandboxSpec(undefined);
-  const wrapShell = (cmd: string) => {
-    launched.push(cmd);
-    // Use the real wrapper (mode off, so it works on any host) and capture its argv.
-    const w = wrapShellCommand(cmd, spec, 'off');
-    bashC.push(w.args[w.args.indexOf('-c') + 1]!);
-    return { file: 'true', args: [], env: w.env };
-  };
+  if (!auth.allowed) return { auth, approved, launches: [] as typeof spawned };
   await bash.run(auth.input, { cwd: process.cwd(), allowPath: () => true, wrapShell } as never);
-  return { auth, approved, launched, bashC };
+  return { auth, approved, launches: [...spawned] };
 }
+
+const spec = buildShellSandboxSpec(undefined);
+const realWrap: Wrap = (cmd) => wrapShellCommand(cmd, spec, 'off');
+// Seatbelt/bwrap argv shapes, selected deterministically on any host.
+const darwinWrap: Wrap = (cmd) => wrapShellCommand(cmd, spec, 'auto', 'darwin', () => '/usr/bin/sandbox-exec');
+const linuxWrap: Wrap = (cmd) => wrapShellCommand(cmd, spec, 'auto', 'linux', () => '/usr/bin/bwrap', () => true);
 
 describe('#365 approved shell command === executed shell command', () => {
   const cases = [
@@ -60,26 +84,39 @@ describe('#365 approved shell command === executed shell command', () => {
     '  echo  leading-and-trailing-space  ',
     "echo 'it'\\''s'",
   ];
-  for (const cmd of cases) {
-    it(`byte-identical through hooks, canUseTool and the launcher: ${JSON.stringify(cmd)}`, async () => {
-      const r = await approveAndLaunch(cmd);
-      expect(r.auth.allowed).toBe(true);
-      expect(r.approved).toEqual([cmd]);
-      expect(r.launched).toEqual([cmd]);
-      expect(r.bashC).toEqual([cmd]);
-      expect(Buffer.from(r.bashC[0]!).equals(Buffer.from(cmd))).toBe(true);
-    });
+  const launchers: Array<[string, Wrap | undefined]> = [
+    ['default launcher', undefined],
+    ['wrapShell (sandbox off)', realWrap],
+    ['wrapShell (seatbelt argv)', darwinWrap],
+    ['wrapShell (bwrap argv)', linuxWrap],
+  ];
+  for (const [label, wrap] of launchers) {
+    for (const cmd of cases) {
+      it(`${label}: spawn receives the approved bytes: ${JSON.stringify(cmd)}`, async () => {
+        const r = await approveAndLaunch(cmd, wrap);
+        expect(r.auth.allowed).toBe(true);
+        expect(r.approved).toEqual([cmd]);
+        expect(r.launches).toHaveLength(1);
+        expect(Buffer.from(shellPayload(r.launches[0]!)).equals(Buffer.from(cmd))).toBe(true);
+        // Exactly one copy of the command in argv: nothing else carries a second one.
+        expect(r.launches[0]!.args.filter((a) => a === cmd)).toHaveLength(1);
+      });
+    }
   }
 
-  it('a command whose leading value SecretRedact rewrites runs exactly as approved', async () => {
+  it('SecretRedact: rewritten command is approved, then spawned, exactly', async () => {
     // SecretRedact anchors on a leading token, so a bare-token command is rewritten.
     // (A secret embedded mid-command is not matched today — redaction coverage, not identity.)
-    const r = await approveAndLaunch('sk-abcdefghijklmnopqrstuvwxyz0123');
-    expect(r.launched).toEqual(r.approved);
-    expect(r.bashC).toEqual(r.approved);
+    const secret = 'sk-abcdefghijklmnopqrstuvwxyz0123';
+    const r = await approveAndLaunch(secret, realWrap);
+    expect(r.auth.allowed).toBe(true);
+    expect(r.approved).toEqual(['[REDACTED]']);
+    expect(r.launches).toHaveLength(1);
+    expect(shellPayload(r.launches[0]!)).toBe(r.approved[0]);
+    expect(JSON.stringify(r.launches)).not.toContain(secret);
   });
 
-  it('a hook-rewritten command is judged after rewriting and launched unchanged', async () => {
+  it('a hook-rewritten command is judged after rewriting and spawned unchanged', async () => {
     const runner = new ToolHookRunner();
     runner.register({
       name: 'rewrite', phase: 'before',
@@ -92,21 +129,22 @@ describe('#365 approved shell command === executed shell command', () => {
     } as unknown as ToolChain;
     const auth = await authorizeToolCall(c, 'Bash', { command: 'echo hi' }, 'tu-2');
     expect(auth.allowed).toBe(true);
-    const launched: string[] = [];
-    await bash.run((auth as { input: Record<string, unknown> }).input, {
-      cwd: process.cwd(), allowPath: () => true,
-      wrapShell: (cmd: string) => { launched.push(cmd); return { file: 'true', args: [], env: {} }; },
-    } as never);
+    await bash.run((auth as { input: Record<string, unknown> }).input, { cwd: process.cwd(), allowPath: () => true, wrapShell: realWrap } as never);
     expect(approved).toEqual(['echo hi --safe']);
-    expect(launched).toEqual(approved);
+    expect(spawned).toHaveLength(1);
+    expect(shellPayload(spawned[0]!)).toBe('echo hi --safe');
   });
 
-  it('canUseTool updatedInput is what runs (the verdict, not the request)', async () => {
+  it('canUseTool updatedInput is what spawn receives (the verdict, not the request)', async () => {
     const c = {
       hooks: {},
       canUseTool: async () => ({ behavior: 'allow' as const, updatedInput: { command: 'echo narrowed' } }),
     } as unknown as ToolChain;
     const auth = await authorizeToolCall(c, 'Bash', { command: 'echo wide' }, 'tu-3');
-    expect(auth.allowed && auth.input['command']).toBe('echo narrowed');
+    expect(auth.allowed).toBe(true);
+    await bash.run((auth as { input: Record<string, unknown> }).input, { cwd: process.cwd(), allowPath: () => true, wrapShell: realWrap } as never);
+    expect(spawned).toHaveLength(1);
+    expect(shellPayload(spawned[0]!)).toBe('echo narrowed');
+    expect(JSON.stringify(spawned)).not.toContain('echo wide');
   });
 });
