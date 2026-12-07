@@ -65,8 +65,8 @@ export const PASSED_ENV = [
 /** Credential locations, matching SensitiveFileGuard's directory list. */
 const CREDENTIAL_DIRS = ['.gnupg', '.aws', '.azure', '.config/gcloud', '.password-store', 'Library/Keychains', '.docker', '.kube', '.netrc'];
 
-/** Zora's own files a command must never write, relative to a Zora dir. */
-const CONTROL_ENTRIES = ['audit', 'state', 'policy.toml', 'config.toml', 'config', 'memory', 'agent-reputation', 'secrets.enc', 'workspace/SOUL.md'];
+/** Zora's own files a command must never write, relative to a Zora dir. `routines` (#368): a routine TOML carries `grants`, which skip approvals, so a shell write there would mint privilege. */
+const CONTROL_ENTRIES = ['audit', 'state', 'policy.toml', 'config.toml', 'config', 'memory', 'agent-reputation', 'routines', 'secrets.enc', 'workspace/SOUL.md'];
 
 function expandHome(p: string): string {
   if (p === '~') return os.homedir();
@@ -77,13 +77,21 @@ function expandHome(p: string): string {
 /**
  * Resolve symlinks for paths that exist (macOS `/tmp` → `/private/tmp`, and a
  * symlinked allowed dir must be named by its target for Seatbelt to match).
- * Paths that do not exist yet are kept as written.
+ * A path that does not exist yet is resolved through its deepest existing
+ * ancestor, so a missing control entry under a symlinked dir gets the same
+ * canonical form as the (canonicalized) writable bind that contains it (#368).
  */
 function real(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
+  const abs = path.resolve(p);
+  const rest: string[] = [];
+  for (let cur = abs; ; cur = path.dirname(cur)) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest);
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      rest.unshift(path.basename(cur));
+    }
   }
 }
 
@@ -196,7 +204,8 @@ export function seatbeltProfile(spec: ShellSandboxSpec): string {
  * earlier ones: read-only root, writable allowed dirs, then read-only control
  * files and empty overlays on secret locations. Only existing paths can be
  * mounted, so a control entry that does not exist yet is not protected here
- * if it would sit inside an allowed dir. Zora creates all of them at boot.
+ * if it would sit inside an allowed dir, so directory-like entries inside a
+ * writable bind are created here first (see below).
  */
 export function bwrapArgs(spec: ShellSandboxSpec): string[] {
   const exists = (p: string) => fs.existsSync(p);
@@ -204,7 +213,23 @@ export function bwrapArgs(spec: ShellSandboxSpec): string[] {
   // processes, so a command cannot read the daemon's /proc/<pid>/environ
   // (API keys) or open its files through /proc/<pid>/root.
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent'];
-  for (const p of spec.allowWrite.filter(exists)) args.push('--bind', p, p);
+  // Only binds actually emitted count as writable (a missing allowWrite path is skipped).
+  const writableBinds = spec.allowWrite.filter(exists);
+  for (const p of writableBinds) args.push('--bind', p, p);
+  // #368: a missing control directory inside a writable bind cannot be mounted
+  // read-only, so a command could create it (e.g. routines/) with content the
+  // daemon later trusts. Create it first so the ro-bind below applies, and fail
+  // closed if that is impossible. One-shot boot does not create these itself.
+  for (const p of spec.denyWrite) {
+    if (exists(p) || path.extname(p) !== '') continue;
+    // path.relative also handles a root ('/') bind, which a `w + sep` prefix test misses.
+    if (!writableBinds.some((w) => { const r = path.relative(w, p); return r === '' || (r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r)); })) continue;
+    try {
+      fs.mkdirSync(p, { recursive: true });
+    } catch (err) {
+      throw new Error(`Cannot protect ${p} in the shell sandbox (could not create it): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   for (const p of spec.denyWrite.filter(exists)) args.push('--ro-bind', p, p);
   for (const p of spec.denyRead.filter(exists)) {
     if (isDir(p)) args.push('--tmpfs', p);
