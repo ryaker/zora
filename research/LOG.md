@@ -179,3 +179,17 @@
   3. **Agent SDK bump check**: confirm pinned version and the `setPermissionMode` typing change — BV3 TC4 RR4 / size1 = 11.0 (a check, not a feature).
 - Critique (reviewer): pending.
 - Decision issue: none; file the three `agent:todo` items after merge (no spend or policy change involved).
+
+## 2026-12-07 — Weekly round: WATCHLIST releases
+- Sources: GitHub releases API for every WATCHLIST repo, read Dec 7, 2026; bodies read for OneCLI v3.0.0/v3.1.0, OpenClaw v2026.12.4, Claude Agent SDK v0.3.334–337. Nimble MCP still 401, so 0 Nimble requests; about 9 list calls plus 7 body calls. `meetopenbot/openbot` and the NVIDIA repo (commits only) not checked in depth. OpenClaw v2026.12.3 body only links external notes (not read).
+- Release changes:
+  1. **OneCLI v3.0.0 (Dec 2) / v3.1.0 (Dec 4)**: **breaking.** Workspaces and per-agent grants replaced by vaults; per-item permission Always allow / Needs approval / Never; org-wide rules (block, require approval, rate-limit); `/v2` API; old `oc_`, `aoc_` keys stop working and agents must reconnect (`oc_agent_`); needs `CREDENTIAL_PEPPER_SECRET`, a manual `vault-move.mjs` run, and pinning `ONECLI_VERSION`. Relevance: **adopt-check, operator action**. Our NanoClaw/OneCLI gateway must not be auto-upgraded to `latest`; Richard decides when to migrate (his accounts). The per-item permission model is the closest external analogue to #233 per-job scoped grants.
+  2. **OpenClaw v2026.12.4** (Dec 7): several permission-inheritance fixes: automations scheduled from read-only conversations stay read-only; phone notifications no longer inherit owner tool access; interrupted work in a shared chat no longer resumes with the session owner's access when the requester was not saved; "Bash executes the command that was approved". Relevance: **adopt-check**. Three questions for Zora, unverified: (a) do routines (`src/routines/`) run with the privileges of whoever created them, and is that origin recorded; (b) on RetryQueue / restart recovery, is the original task origin restored rather than defaulting to owner; (c) is the approved shell command identical to the executed one. These only tighten.
+  3. **Claude Agent SDK v0.3.334–337**: our range is `^0.3.332`. New `Interrupt` hook event; `config` in `PermissionDecisionClassification`; `auto_mode_unchecked` in `permission_denials`, and an unchecked action under auto mode now ends the run with an error. We use `permissionMode: 'default'`, so none should apply; the `rewindFiles()` error text changed. Relevance: **watch**; covered by the SDK bump check already filed (#334).
+  4. **OpenBot v1.2.12, OpenCode v2.4.5, DeepSeek Harness dsh-v0.2.3-alpha.4, OpenAI Agents JS 0.23.1, Hermes v0.23.6, NanoClaw (still v2026.11.0)**: no notes read; **ignore** this round.
+- Ranked shortlist (all tighten or only inspect; none change authorization semantics):
+  1. **Audit routine and retry-recovery privilege inheritance** — verify items (a) and (b) above and add tests that a routine or recovered task never exceeds its recorded origin's capabilities. BV6 TC4 RR8 / size3 = 6.0.
+  2. **Verify approved-equals-executed shell command** — a test in `tests/security/` that the command passed through the approval and hook chain is byte-identical to what the sandbox runs. BV5 TC3 RR7 / size2 = 7.5.
+- Not filed: OneCLI v3 migration. It is Richard's account/infrastructure; a plain-words note goes to #zora-agents, not `needs-richard` on a PR.
+- Critique (reviewer): pending.
+- Decision issue: none.
