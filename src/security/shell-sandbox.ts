@@ -215,7 +215,7 @@ export function bwrapArgs(spec: ShellSandboxSpec): string[] {
   for (const p of spec.denyWrite) {
     if (exists(p) || path.extname(p) !== '') continue;
     // path.relative also handles a root ('/') bind, which a `w + sep` prefix test misses.
-    if (!writableBinds.some((w) => { const r = path.relative(w, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); })) continue;
+    if (!writableBinds.some((w) => { const r = path.relative(w, p); return r === '' || (r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r)); })) continue;
     try {
       fs.mkdirSync(p, { recursive: true });
     } catch (err) {
