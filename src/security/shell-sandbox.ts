@@ -205,14 +205,17 @@ export function bwrapArgs(spec: ShellSandboxSpec): string[] {
   // processes, so a command cannot read the daemon's /proc/<pid>/environ
   // (API keys) or open its files through /proc/<pid>/root.
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent'];
-  for (const p of spec.allowWrite.filter(exists)) args.push('--bind', p, p);
+  // Only binds actually emitted count as writable (a missing allowWrite path is skipped).
+  const writableBinds = spec.allowWrite.filter(exists);
+  for (const p of writableBinds) args.push('--bind', p, p);
   // #368: a missing control directory inside a writable bind cannot be mounted
   // read-only, so a command could create it (e.g. routines/) with content the
   // daemon later trusts. Create it first so the ro-bind below applies, and fail
   // closed if that is impossible. One-shot boot does not create these itself.
   for (const p of spec.denyWrite) {
     if (exists(p) || path.extname(p) !== '') continue;
-    if (!spec.allowWrite.some((w) => p === w || p.startsWith(w + path.sep))) continue;
+    // path.relative also handles a root ('/') bind, which a `w + sep` prefix test misses.
+    if (!writableBinds.some((w) => { const r = path.relative(w, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); })) continue;
     try {
       fs.mkdirSync(p, { recursive: true });
     } catch (err) {

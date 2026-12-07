@@ -61,6 +61,23 @@ describe('#368 Linux (bwrap) mounts routines read-only even when absent', () => 
     }
   });
 
+  it('treats a root writable bind as containing the control dir', () => {
+    const dir = mk();
+    const routines = path.join(fs.realpathSync(dir), 'routines');
+    const args = bwrapArgs({ allowWrite: ['/'], denyWrite: [routines], denyRead: [], network: true });
+    expect(fs.statSync(routines).isDirectory()).toBe(true);
+    expect(roBinds(args)).toContainEqual([routines, routines]);
+    expect(args.indexOf('--ro-bind', args.indexOf('--bind'))).toBeGreaterThan(args.indexOf('--bind'));
+  });
+
+  it('a writable path that does not exist is not a bind, so it does not trigger creation', () => {
+    const dir = mk();
+    const real = fs.realpathSync(dir);
+    const missing = path.join(real, 'nope');
+    bwrapArgs({ allowWrite: [missing], denyWrite: [path.join(missing, 'routines')], denyRead: [], network: true });
+    expect(fs.existsSync(missing)).toBe(false);
+  });
+
   it('does not create control dirs outside any writable bind', () => {
     const dir = mk();
     const spec = { allowWrite: [], denyWrite: [path.join(fs.realpathSync(dir), 'routines')], denyRead: [], network: true };
