@@ -5,6 +5,7 @@
  * for shared interfaces across the codebase.
  */
 import type { ActionGrant } from './security/action-grants.js';
+import type { CapabilitySet } from './types/channel.js';
 
 // ─── Provider Capabilities & Cost ────────────────────────────────────
 
@@ -329,6 +330,13 @@ export interface TaskContext {
    * which is treated as not the owner. Persisted so a resumed job keeps it.
    */
   origin?: { ownerInstructed: boolean; label: string };
+  /**
+   * #364: the channel CapabilitySet the task was submitted under (data only, set by
+   * the orchestrator). canUseTool is a closure and is not persisted, so a retry or
+   * restart recovery rebuilds the channel gate from this; without it a resumed
+   * channel task would run with only PolicyEngine and the token.
+   */
+  channelCapability?: CapabilitySet;
   timeout?: number;
   /** ERR-09: Hard recovery budget — tracks retry and turn limits */
   errorBudget?: ErrorBudget;
