@@ -14,9 +14,6 @@ jobs:
   release:
     name: Build, Release & Publish
     runs-on: [self-hosted, macOS, ry-local, zora]
-    env:
-      # secrets context is unavailable in step-level if:; expose via env instead.
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     steps:
       - uses: actions/checkout@v4
@@ -71,10 +68,14 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Publish to npm
-        if: ${{ env.NPM_TOKEN != '' }}
-        run: npm publish --access public
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN not set; skipping npm publish"
+            exit 0
+          fi
+          npm publish --access public
         env:
-          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       # ── Publish to GitHub Packages ─────────────────────────────────────────
       - uses: actions/setup-node@v4
