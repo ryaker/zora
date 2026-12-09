@@ -51,6 +51,11 @@ const NUMBER_WORDS: Record<string, number> = {
  * shrinking the list it checks.
  */
 function resolveHookClass(src: string, identifier: string): string {
+  // #368: a hook built by a factory — `register(createFooHook({...}))` — is the
+  // class-named hook `FooHook`. Same name, same slot in the order; the order
+  // assertions below are unchanged.
+  const factory = /^create([A-Z]\w*Hook)$/.exec(identifier);
+  if (factory) return factory[1]!;
   if (/^[A-Z]/.test(identifier)) return identifier;
   const decl = new RegExp(
     `\\b(?:const|let|var)\\s+${identifier}\\s*(?::[^=]+)?=\\s*new\\s+([A-Z]\\w*)`,

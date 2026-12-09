@@ -54,6 +54,59 @@ const WRITE_TOOL_NAMES = [
 ] as const;
 const ROUTINE_DIR_PATTERN = /[/\\]\.zora[/\\]routines([/\\]|$)/i;
 
+/**
+ * #368 follow-up: the effective routines root is `<baseDir>/routines` — the
+ * same path the orchestrator hands RoutineManager — so a data dir without a
+ * `.zora` segment is covered. The orchestrator builds the hook with that root;
+ * the name pattern stays as a floor for the default location.
+ */
+/**
+ * Resolve a path that may not exist yet: realpath the deepest existing
+ * ancestor and re-append the rest, so a symlinked parent (or a new file under
+ * a symlinked dir) resolves exactly as the file tool will open it.
+ */
+function resolveForWrite(raw: string): string {
+  const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw;
+  let cur = path.resolve(expanded);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest);
+    } catch (err) {
+      // Same rule as PolicyEngine._canonicalize (#216): walk upward only when the
+      // entry is genuinely absent. ENOTDIR, ELOOP, EACCES... are unresolved
+      // state, so throw and let the caller deny.
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      // realpath says ENOENT for a DANGLING symlink too; if lstat finds the
+      // entry it exists but cannot be resolved, which is not "missing".
+      let exists = true;
+      try {
+        fs.lstatSync(cur);
+      } catch (lerr) {
+        if ((lerr as NodeJS.ErrnoException)?.code !== 'ENOENT') throw lerr;
+        exists = false;
+      }
+      if (exists) throw new Error(`unresolvable existing entry ${cur}`);
+      const parent = path.dirname(cur);
+      if (parent === cur) throw new Error(`no existing ancestor for ${raw}`);
+      rest.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function underRoot(p: string, root: string): boolean {
+  return p === root || p.startsWith(root + path.sep);
+}
+
+/** Checks the lexical path AND the canonical one; either hitting the root denies. */
+function isRoutineDefinitionPath(lexical: string, canonical: string, routinesDir?: string): boolean {
+  if (ROUTINE_DIR_PATTERN.test(lexical) || ROUTINE_DIR_PATTERN.test(canonical)) return true;
+  if (!routinesDir) return false;
+  const lexRoot = path.resolve(routinesDir);
+  return underRoot(lexical, lexRoot) || underRoot(canonical, resolveForWrite(routinesDir));
+}
+
 const log = createLogger('sensitive-file-guard');
 
 // ─── Sensitive path patterns ────────────────────────────────────────────────
@@ -167,7 +220,9 @@ function extractFileTokensFromCommand(cmd: string): string[] {
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
 
-export const SensitiveFileGuardHook: ToolHook = {
+export function createSensitiveFileGuardHook(opts: { routinesDir?: string } = {}): ToolHook {
+  const routinesDir = opts.routinesDir;
+  return {
   name: 'sensitive-file-guard',
   phase: 'before',
   // No tools filter — applies to ALL tools so it catches Read, Grep, Glob, Bash, etc.
@@ -206,8 +261,31 @@ export const SensitiveFileGuardHook: ToolHook = {
     if (toolFilterMatches(WRITE_TOOL_NAMES, ctx.tool)) {
       for (const raw of [ctx.arguments['file_path'], ctx.arguments['path'], ctx.arguments['notebook_path']]) {
         if (typeof raw !== 'string') continue;
-        const p = normalizePath(raw);
-        if (ROUTINE_DIR_PATTERN.test(p)) {
+        // The hook has no working directory, so a relative target cannot be
+        // placed; the file tools require absolute paths anyway. Fail closed.
+        const unexpanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw;
+        if (!path.isAbsolute(unexpanded)) {
+          return { allow: false, reason: `Write target must be an absolute path (#368): ${raw}` };
+        }
+        // Ambiguous: path.resolve() collapses '..' lexically but the OS applies it
+        // after following a symlink, so the two can name different files. Same
+        // stance as PolicyEngine (#216): refuse rather than guess.
+        if (unexpanded.split(/[/\\]/).includes('..')) {
+          return { allow: false, reason: `Write target contains '..' segments, which are ambiguous (#368): ${raw}` };
+        }
+        const lexical = path.resolve(unexpanded);
+        let p: string;
+        let hit: boolean;
+        try {
+          p = resolveForWrite(raw);
+          // Lexical AND canonical are both checked inside; if the protected root
+          // itself cannot be resolved the boundary is unknown, so this throws.
+          hit = isRoutineDefinitionPath(lexical, p, routinesDir);
+        } catch (err) {
+          log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: raw, err }, 'Write target could not be resolved; denying (#368)');
+          return { allow: false, reason: `Write target could not be resolved (#368): ${raw}` };
+        }
+        if (hit) {
           log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: p }, 'Write to routine definitions blocked (#368)');
           return { allow: false, reason: `Writes to routine definitions are blocked (#368): ${p}` };
         }
@@ -240,3 +318,6 @@ export const SensitiveFileGuardHook: ToolHook = {
     return { allow: true };
   },
 };
+}
+
+export const SensitiveFileGuardHook: ToolHook = createSensitiveFileGuardHook();

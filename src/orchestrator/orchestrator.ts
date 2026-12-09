@@ -47,7 +47,7 @@ import { AuditLogHook } from '../hooks/built-in/audit-log.js';
 import { AuditLogger, securityAuditLogPath } from '../security/audit-logger.js';
 import { RateLimitHook } from '../hooks/built-in/rate-limit.js';
 import { SecretRedactHook } from '../hooks/built-in/secret-redact.js';
-import { SensitiveFileGuardHook } from '../hooks/built-in/sensitive-file-guard.js';
+import { createSensitiveFileGuardHook } from '../hooks/built-in/sensitive-file-guard.js';
 import { IrreversibilityScorerHook, DEFAULT_IRREVERSIBILITY_SCORES, DEFAULT_IRREVERSIBILITY_THRESHOLDS } from '../hooks/built-in/irreversibility-scorer.js';
 import { Router } from './router.js';
 import { FailoverController, type FailoverCallbacks } from './failover-controller.js';
@@ -985,7 +985,7 @@ export class Orchestrator {
     // Register default tool-level hooks.
     // SensitiveFileGuardHook is registered FIRST — it is a hard-coded,
     // non-bypassable layer that cannot be disabled via policy.toml.
-    this._toolHookRunner.register(SensitiveFileGuardHook);
+    this._toolHookRunner.register(createSensitiveFileGuardHook({ routinesDir: path.join(this._baseDir, 'routines') }));
     this._toolHookRunner.register(ShellSafetyHook);
     // Wire security.audit_log path so the hook writes to the user-configured location.
     // sec.audit_log may be `false` when the user sets audit_log=false in config.toml
