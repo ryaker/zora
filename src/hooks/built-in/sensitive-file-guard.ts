@@ -72,7 +72,11 @@ function resolveForWrite(raw: string): string {
   for (;;) {
     try {
       return path.join(fs.realpathSync(cur), ...rest.reverse());
-    } catch {
+    } catch (err) {
+      // Only "this component does not exist" means keep walking up. EACCES,
+      // ELOOP, EIO, ... are not a missing file: rethrow so the caller denies.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
       const parent = path.dirname(cur);
       if (parent === cur) return path.join(cur, ...rest.reverse());
       rest.push(path.basename(cur));
@@ -81,11 +85,16 @@ function resolveForWrite(raw: string): string {
   }
 }
 
-function isRoutineDefinitionPath(p: string, routinesDir?: string): boolean {
-  if (ROUTINE_DIR_PATTERN.test(p)) return true;
-  if (!routinesDir) return false;
-  const root = resolveForWrite(routinesDir);
+function underRoot(p: string, root: string): boolean {
   return p === root || p.startsWith(root + path.sep);
+}
+
+/** Checks the lexical path AND the canonical one; either hitting the root denies. */
+function isRoutineDefinitionPath(lexical: string, canonical: string, routinesDir?: string): boolean {
+  if (ROUTINE_DIR_PATTERN.test(lexical) || ROUTINE_DIR_PATTERN.test(canonical)) return true;
+  if (!routinesDir) return false;
+  const lexRoot = path.resolve(routinesDir);
+  return underRoot(lexical, lexRoot) || underRoot(canonical, resolveForWrite(routinesDir));
 }
 
 const log = createLogger('sensitive-file-guard');
@@ -248,8 +257,15 @@ export function createSensitiveFileGuardHook(opts: { routinesDir?: string } = {}
         if (!path.isAbsolute(unexpanded)) {
           return { allow: false, reason: `Write target must be an absolute path (#368): ${raw}` };
         }
-        const p = resolveForWrite(raw);
-        if (isRoutineDefinitionPath(p, routinesDir)) {
+        const lexical = path.resolve(unexpanded);
+        let p: string;
+        try {
+          p = resolveForWrite(raw);
+        } catch (err) {
+          log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: raw, err }, 'Write target could not be resolved; denying (#368)');
+          return { allow: false, reason: `Write target could not be resolved (#368): ${raw}` };
+        }
+        if (isRoutineDefinitionPath(lexical, p, routinesDir)) {
           log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: p }, 'Write to routine definitions blocked (#368)');
           return { allow: false, reason: `Writes to routine definitions are blocked (#368): ${p}` };
         }

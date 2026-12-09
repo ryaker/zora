@@ -46,6 +46,23 @@ describe('#368 file tools cannot write routine definitions', () => {
       const r = await h.run({ jobId: 't', tool: 'Write', arguments: { file_path: path.join(real, 'link', 'routines', 'new', 'x.toml') } });
       expect(r.allow).toBe(false);
     });
+    it('denies on the lexical path even when canonical resolution diverges', async () => {
+      // A symlink that points the routines dir elsewhere: the lexical path is still the routines root.
+      const real = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-'));
+      fs.mkdirSync(path.join(real, 'elsewhere'));
+      fs.symlinkSync(path.join(real, 'elsewhere'), path.join(real, 'routines'));
+      const h = createSensitiveFileGuardHook({ routinesDir: path.join(real, 'routines') });
+      const r = await h.run({ jobId: 't', tool: 'Write', arguments: { file_path: path.join(real, 'routines', 'x.toml') } });
+      expect(r.allow).toBe(false);
+    });
+    it('denies when resolution fails for a reason other than a missing file (ELOOP)', async () => {
+      const real = fs.mkdtempSync(path.join(os.tmpdir(), 'ze-'));
+      fs.symlinkSync(path.join(real, 'b'), path.join(real, 'a'));
+      fs.symlinkSync(path.join(real, 'a'), path.join(real, 'b'));
+      const r = await go('Write', path.join(real, 'a', 'x.md'));
+      expect(r.allow).toBe(false);
+      expect(r.reason).toContain('could not be resolved');
+    });
     it('denies a relative write target (no cwd to place it)', async () => {
       expect((await go('Write', 'routines/x.toml')).allow).toBe(false);
       expect((await go('Write', './notes.md')).allow).toBe(false);
