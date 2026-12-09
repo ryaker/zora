@@ -257,15 +257,25 @@ export function createSensitiveFileGuardHook(opts: { routinesDir?: string } = {}
         if (!path.isAbsolute(unexpanded)) {
           return { allow: false, reason: `Write target must be an absolute path (#368): ${raw}` };
         }
+        // Ambiguous: path.resolve() collapses '..' lexically but the OS applies it
+        // after following a symlink, so the two can name different files. Same
+        // stance as PolicyEngine (#216): refuse rather than guess.
+        if (unexpanded.split(/[/\\]/).includes('..')) {
+          return { allow: false, reason: `Write target contains '..' segments, which are ambiguous (#368): ${raw}` };
+        }
         const lexical = path.resolve(unexpanded);
         let p: string;
+        let hit: boolean;
         try {
           p = resolveForWrite(raw);
+          // Lexical AND canonical are both checked inside; if the protected root
+          // itself cannot be resolved the boundary is unknown, so this throws.
+          hit = isRoutineDefinitionPath(lexical, p, routinesDir);
         } catch (err) {
           log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: raw, err }, 'Write target could not be resolved; denying (#368)');
           return { allow: false, reason: `Write target could not be resolved (#368): ${raw}` };
         }
-        if (isRoutineDefinitionPath(lexical, p, routinesDir)) {
+        if (hit) {
           log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: p }, 'Write to routine definitions blocked (#368)');
           return { allow: false, reason: `Writes to routine definitions are blocked (#368): ${p}` };
         }

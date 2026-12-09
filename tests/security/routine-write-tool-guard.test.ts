@@ -74,3 +74,43 @@ describe('#368 file tools cannot write routine definitions', () => {
     });
   });
 });
+
+describe('#368 round 3: ambiguity and boundary failures fail closed', () => {
+  const root = path.join(fs.realpathSync(os.tmpdir()), `zora-368r3-${process.pid}`);
+  const hook = createSensitiveFileGuardHook({ routinesDir: path.join(root, 'routines') });
+  const go = (file_path: string) => hook.run({ jobId: 't', tool: 'Write', arguments: { file_path } });
+
+  it("rejects any '..' segment, even one that would land outside the root", async () => {
+    expect((await go(`${root}/other/../notes/a.md`)).allow).toBe(false);
+  });
+
+  it('denies a lexical hit even when the canonical target is elsewhere (symlinked routines dir)', async () => {
+    fs.mkdirSync(path.join(root, 'elsewhere'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'elsewhere'), path.join(root, 'routines'));
+    try {
+      const r = await go(path.join(root, 'routines', 'evil.toml'));
+      expect(r.allow).toBe(false);
+      // and the canonical side: the symlink target IS the routines dir
+      expect((await go(path.join(root, 'elsewhere', 'evil.toml'))).allow).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('denies when the protected root cannot be resolved (non-ENOENT error), not "treated as missing"', async () => {
+    fs.mkdirSync(path.join(root, 'loop'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'loop', 'b'), path.join(root, 'loop', 'a'));
+    fs.symlinkSync(path.join(root, 'loop', 'a'), path.join(root, 'loop', 'b')); // ELOOP
+    try {
+      const h = createSensitiveFileGuardHook({ routinesDir: path.join(root, 'loop', 'a', 'routines') });
+      const r = await h.run({ jobId: 't', tool: 'Write', arguments: { file_path: path.join(root, 'notes', 'a.md') } });
+      expect(r.allow).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a normal sibling write still works', async () => {
+    expect((await go(path.join(root, 'notes', 'a.md'))).allow).toBe(true);
+  });
+});
