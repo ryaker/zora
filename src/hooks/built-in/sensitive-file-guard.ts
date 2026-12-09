@@ -41,6 +41,19 @@ const FILE_TOOL_NAMES = [
   'edit', 'edit_file', 'multiedit', 'notebookedit',
 ] as const;
 
+/**
+ * #368: file tools that WRITE. Routine definitions (<zora dir>/routines/*.toml)
+ * carry `grants` that skip approval and later run as the owner, so a
+ * channel-reachable Write/Edit must not be able to plant one. The shell sandbox
+ * already denies this (#370); this closes the file-tool path. Write-only on
+ * purpose: reading routines stays allowed. Zora's own routine tool writes through
+ * the daemon, not through these tools.
+ */
+const WRITE_TOOL_NAMES = [
+  'write', 'write_file', 'create_file', 'edit', 'edit_file', 'multiedit', 'notebookedit',
+] as const;
+const ROUTINE_DIR_PATTERN = /[/\\]\.zora[/\\]routines([/\\]|$)/i;
+
 const log = createLogger('sensitive-file-guard');
 
 // ─── Sensitive path patterns ────────────────────────────────────────────────
@@ -186,6 +199,17 @@ export const SensitiveFileGuardHook: ToolHook = {
             allow: false,
             reason: `Access to sensitive file blocked (${label}): ${p}`,
           };
+        }
+      }
+    }
+
+    if (toolFilterMatches(WRITE_TOOL_NAMES, ctx.tool)) {
+      for (const raw of [ctx.arguments['file_path'], ctx.arguments['path'], ctx.arguments['notebook_path']]) {
+        if (typeof raw !== 'string') continue;
+        const p = normalizePath(raw);
+        if (ROUTINE_DIR_PATTERN.test(p)) {
+          log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: p }, 'Write to routine definitions blocked (#368)');
+          return { allow: false, reason: `Writes to routine definitions are blocked (#368): ${p}` };
         }
       }
     }
