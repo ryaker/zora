@@ -71,15 +71,25 @@ function resolveForWrite(raw: string): string {
   const rest: string[] = [];
   for (;;) {
     try {
-      return path.join(fs.realpathSync(cur), ...rest.reverse());
+      return path.join(fs.realpathSync(cur), ...rest);
     } catch (err) {
-      // Only "this component does not exist" means keep walking up. EACCES,
-      // ELOOP, EIO, ... are not a missing file: rethrow so the caller denies.
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
+      // Same rule as PolicyEngine._canonicalize (#216): walk upward only when the
+      // entry is genuinely absent. ENOTDIR, ELOOP, EACCES... are unresolved
+      // state, so throw and let the caller deny.
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      // realpath says ENOENT for a DANGLING symlink too; if lstat finds the
+      // entry it exists but cannot be resolved, which is not "missing".
+      let exists = true;
+      try {
+        fs.lstatSync(cur);
+      } catch (lerr) {
+        if ((lerr as NodeJS.ErrnoException)?.code !== 'ENOENT') throw lerr;
+        exists = false;
+      }
+      if (exists) throw new Error(`unresolvable existing entry ${cur}`);
       const parent = path.dirname(cur);
-      if (parent === cur) return path.join(cur, ...rest.reverse());
-      rest.push(path.basename(cur));
+      if (parent === cur) throw new Error(`no existing ancestor for ${raw}`);
+      rest.unshift(path.basename(cur));
       cur = parent;
     }
   }

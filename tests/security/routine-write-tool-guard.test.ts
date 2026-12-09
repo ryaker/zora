@@ -63,6 +63,20 @@ describe('#368 file tools cannot write routine definitions', () => {
       expect(r.allow).toBe(false);
       expect(r.reason).toContain('could not be resolved');
     });
+    it('denies a dangling symlink target and a file used as a directory (not "missing")', async () => {
+      const real = fs.mkdtempSync(path.join(os.tmpdir(), 'zd-'));
+      fs.symlinkSync(path.join(real, 'nowhere'), path.join(real, 'dangling'));
+      fs.writeFileSync(path.join(real, 'file'), 'x');
+      for (const t of [path.join(real, 'dangling'), path.join(real, 'dangling', 'x.md'), path.join(real, 'file', 'x.md')]) {
+        const r = await go('Write', t);
+        expect(r.allow, t).toBe(false);
+        expect(r.reason).toContain('could not be resolved');
+      }
+    });
+    it('still allows a genuinely missing file in an existing dir', async () => {
+      const real = fs.mkdtempSync(path.join(os.tmpdir(), 'zm-'));
+      expect((await go('Write', path.join(real, 'new', 'deep', 'x.md'))).allow).toBe(true);
+    });
     it('denies a relative write target (no cwd to place it)', async () => {
       expect((await go('Write', 'routines/x.toml')).allow).toBe(false);
       expect((await go('Write', './notes.md')).allow).toBe(false);
