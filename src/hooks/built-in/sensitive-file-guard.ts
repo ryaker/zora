@@ -54,6 +54,19 @@ const WRITE_TOOL_NAMES = [
 ] as const;
 const ROUTINE_DIR_PATTERN = /[/\\]\.zora[/\\]routines([/\\]|$)/i;
 
+/**
+ * #368 follow-up: a custom data dir (ZORA_CONFIG_DIR, the same override the
+ * shell sandbox honours in #325) has no `.zora` segment, so the name pattern
+ * alone missed it. Read at call time so a changed env is honoured.
+ */
+function isRoutineDefinitionPath(p: string): boolean {
+  if (ROUTINE_DIR_PATTERN.test(p)) return true;
+  const envDir = process.env['ZORA_CONFIG_DIR']?.trim();
+  if (!envDir) return false;
+  const routines = normalizePath(path.join(normalizePath(envDir), 'routines'));
+  return p === routines || p.startsWith(routines + path.sep);
+}
+
 const log = createLogger('sensitive-file-guard');
 
 // ─── Sensitive path patterns ────────────────────────────────────────────────
@@ -207,7 +220,7 @@ export const SensitiveFileGuardHook: ToolHook = {
       for (const raw of [ctx.arguments['file_path'], ctx.arguments['path'], ctx.arguments['notebook_path']]) {
         if (typeof raw !== 'string') continue;
         const p = normalizePath(raw);
-        if (ROUTINE_DIR_PATTERN.test(p)) {
+        if (isRoutineDefinitionPath(p)) {
           log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: p }, 'Write to routine definitions blocked (#368)');
           return { allow: false, reason: `Writes to routine definitions are blocked (#368): ${p}` };
         }
