@@ -55,16 +55,16 @@ const WRITE_TOOL_NAMES = [
 const ROUTINE_DIR_PATTERN = /[/\\]\.zora[/\\]routines([/\\]|$)/i;
 
 /**
- * #368 follow-up: a custom data dir (ZORA_CONFIG_DIR, the same override the
- * shell sandbox honours in #325) has no `.zora` segment, so the name pattern
- * alone missed it. Read at call time so a changed env is honoured.
+ * #368 follow-up: the effective routines root is `<baseDir>/routines` — the
+ * same path the orchestrator hands RoutineManager — so a data dir without a
+ * `.zora` segment is covered. The orchestrator builds the hook with that root;
+ * the name pattern stays as a floor for the default location.
  */
-function isRoutineDefinitionPath(p: string): boolean {
+function isRoutineDefinitionPath(p: string, routinesDir?: string): boolean {
   if (ROUTINE_DIR_PATTERN.test(p)) return true;
-  const envDir = process.env['ZORA_CONFIG_DIR']?.trim();
-  if (!envDir) return false;
-  const routines = normalizePath(path.join(normalizePath(envDir), 'routines'));
-  return p === routines || p.startsWith(routines + path.sep);
+  if (!routinesDir) return false;
+  const root = normalizePath(routinesDir);
+  return p === root || p.startsWith(root + path.sep);
 }
 
 const log = createLogger('sensitive-file-guard');
@@ -180,7 +180,9 @@ function extractFileTokensFromCommand(cmd: string): string[] {
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
 
-export const SensitiveFileGuardHook: ToolHook = {
+export function createSensitiveFileGuardHook(opts: { routinesDir?: string } = {}): ToolHook {
+  const routinesDir = opts.routinesDir;
+  return {
   name: 'sensitive-file-guard',
   phase: 'before',
   // No tools filter — applies to ALL tools so it catches Read, Grep, Glob, Bash, etc.
@@ -220,7 +222,7 @@ export const SensitiveFileGuardHook: ToolHook = {
       for (const raw of [ctx.arguments['file_path'], ctx.arguments['path'], ctx.arguments['notebook_path']]) {
         if (typeof raw !== 'string') continue;
         const p = normalizePath(raw);
-        if (isRoutineDefinitionPath(p)) {
+        if (isRoutineDefinitionPath(p, routinesDir)) {
           log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: p }, 'Write to routine definitions blocked (#368)');
           return { allow: false, reason: `Writes to routine definitions are blocked (#368): ${p}` };
         }
@@ -253,3 +255,6 @@ export const SensitiveFileGuardHook: ToolHook = {
     return { allow: true };
   },
 };
+}
+
+export const SensitiveFileGuardHook: ToolHook = createSensitiveFileGuardHook();
