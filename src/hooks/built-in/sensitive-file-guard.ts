@@ -60,10 +60,31 @@ const ROUTINE_DIR_PATTERN = /[/\\]\.zora[/\\]routines([/\\]|$)/i;
  * `.zora` segment is covered. The orchestrator builds the hook with that root;
  * the name pattern stays as a floor for the default location.
  */
+/**
+ * Resolve a path that may not exist yet: realpath the deepest existing
+ * ancestor and re-append the rest, so a symlinked parent (or a new file under
+ * a symlinked dir) resolves exactly as the file tool will open it.
+ */
+function resolveForWrite(raw: string): string {
+  const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw;
+  let cur = path.resolve(expanded);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(cur), ...rest.reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.join(cur, ...rest.reverse());
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 function isRoutineDefinitionPath(p: string, routinesDir?: string): boolean {
   if (ROUTINE_DIR_PATTERN.test(p)) return true;
   if (!routinesDir) return false;
-  const root = normalizePath(routinesDir);
+  const root = resolveForWrite(routinesDir);
   return p === root || p.startsWith(root + path.sep);
 }
 
@@ -221,7 +242,13 @@ export function createSensitiveFileGuardHook(opts: { routinesDir?: string } = {}
     if (toolFilterMatches(WRITE_TOOL_NAMES, ctx.tool)) {
       for (const raw of [ctx.arguments['file_path'], ctx.arguments['path'], ctx.arguments['notebook_path']]) {
         if (typeof raw !== 'string') continue;
-        const p = normalizePath(raw);
+        // The hook has no working directory, so a relative target cannot be
+        // placed; the file tools require absolute paths anyway. Fail closed.
+        const unexpanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw;
+        if (!path.isAbsolute(unexpanded)) {
+          return { allow: false, reason: `Write target must be an absolute path (#368): ${raw}` };
+        }
+        const p = resolveForWrite(raw);
         if (isRoutineDefinitionPath(p, routinesDir)) {
           log.warn({ tool: ctx.tool, jobId: ctx.jobId, path: p }, 'Write to routine definitions blocked (#368)');
           return { allow: false, reason: `Writes to routine definitions are blocked (#368): ${p}` };

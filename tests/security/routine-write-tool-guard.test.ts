@@ -38,6 +38,18 @@ describe('#368 file tools cannot write routine definitions', () => {
       expect((await go('Write', '/srv/zdata/notes/a.md')).allow).toBe(true);
       expect((await go('Write', '/srv/zdata/routines-extra/a.md')).allow).toBe(true);
     });
+    it('resolves new files under a symlinked parent', async () => {
+      const real = fs.mkdtempSync(path.join(os.tmpdir(), 'zg-'));
+      fs.mkdirSync(path.join(real, 'data', 'routines'), { recursive: true });
+      fs.symlinkSync(path.join(real, 'data'), path.join(real, 'link'));
+      const h = createSensitiveFileGuardHook({ routinesDir: path.join(real, 'data', 'routines') });
+      const r = await h.run({ jobId: 't', tool: 'Write', arguments: { file_path: path.join(real, 'link', 'routines', 'new', 'x.toml') } });
+      expect(r.allow).toBe(false);
+    });
+    it('denies a relative write target (no cwd to place it)', async () => {
+      expect((await go('Write', 'routines/x.toml')).allow).toBe(false);
+      expect((await go('Write', './notes.md')).allow).toBe(false);
+    });
     it('orchestrator wires the guard to the same root it gives RoutineManager', () => {
       const src = fs.readFileSync('src/orchestrator/orchestrator.ts', 'utf8');
       expect(src).toContain("createSensitiveFileGuardHook({ routinesDir: path.join(this._baseDir, 'routines') })");
