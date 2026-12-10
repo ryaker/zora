@@ -21,6 +21,9 @@ class ScriptedProvider implements LLMProvider {
   readonly costTier: CostTier = 'included';
   calls: Array<{ kind: 'check' | 'revise' | 'task'; task: TaskContext }> = [];
   checkAnswers: string[] = [];
+  /** #374: cards the first answer / the revision lay out with show_card. */
+  taskCard: unknown;
+  reviseCard: unknown;
   constructor(readonly name: string) {}
   async isAvailable(): Promise<boolean> { return true; }
   async checkAuth(): Promise<AuthStatus> { return { valid: true, expiresAt: null, canAutoRefresh: true, requiresInteraction: false }; }
@@ -32,9 +35,11 @@ class ScriptedProvider implements LLMProvider {
       text = this.checkAnswers.shift() ?? 'PASS';
     } else if (task.task.startsWith('Before your answer was sent')) {
       this.calls.push({ kind: 'revise', task });
+      if (this.reviseCard) await task.customTools?.find((t) => t.name === 'show_card')?.handler(this.reviseCard as Record<string, unknown>);
       text = 'revised answer';
     } else {
       this.calls.push({ kind: 'task', task });
+      if (this.taskCard) await task.customTools?.find((t) => t.name === 'show_card')?.handler(this.taskCard as Record<string, unknown>);
       text = 'first answer';
     }
     yield { type: 'done', timestamp: new Date(), content: { text } };
@@ -190,6 +195,48 @@ describe('check before done (#357)', () => {
     const data = await new ImpossibleList(tempDir).load();
     expect(data.entries).toHaveLength(1);
     expect(data.entries[0]).toMatchObject({ task: 'sum these', failedOn: 'main/model-a', reason: 'total still missing' });
+  });
+
+  const CARD_A = { blocks: [{ type: 'text', markdown: 'winflex: main green' }] };
+  const CARD_B = { blocks: [{ type: 'text', markdown: 'winflex: main green, 3 merged' }] };
+
+  it('#374: the check and the reviser read the card; the caller gets the final card only', async () => {
+    await boot();
+    provider.taskCard = CARD_A;
+    provider.checkAnswers = ['FAIL: merges missing', 'PASS'];
+    const cards: unknown[] = [];
+    await orchestrator.submitTask({ prompt: 'daily update', onReplyCard: (c) => cards.push(c) });
+    expect(provider.calls[1]!.task.task).toContain('winflex: main green');
+    expect(provider.calls[2]!.task.task).toContain('winflex: main green');
+    // The revision laid out no card, so the first one is not posted with it.
+    expect(cards).toEqual([]);
+  });
+
+  it('#374: a revision with its own card replaces the first', async () => {
+    await boot();
+    provider.taskCard = CARD_A;
+    provider.reviseCard = CARD_B;
+    provider.checkAnswers = ['FAIL: merges missing', 'PASS'];
+    const cards: unknown[] = [];
+    await orchestrator.submitTask({ prompt: 'daily update', onReplyCard: (c) => cards.push(c) });
+    expect(cards).toEqual([CARD_B]);
+  });
+
+  it('#374: a passing card answer hands its card over once', async () => {
+    await boot();
+    provider.taskCard = CARD_A;
+    const cards: unknown[] = [];
+    await orchestrator.submitTask({ prompt: 'daily update', onReplyCard: (c) => cards.push(c) });
+    expect(cards).toEqual([CARD_A]);
+  });
+
+  it('#374: the IMPOSSIBLE list keeps the task, not a routine delivery note', async () => {
+    await boot();
+    provider.checkAnswers = ['FAIL: x', 'FAIL: y'];
+    const { routineDeliveryNote } = await import('../../src/routines/routine-manager.js');
+    await orchestrator.submitTask({ prompt: routineDeliveryNote('r', { adapter: 'slack', channel: 'C1' }, { reportOnly: true, cards: false }) + 'sum these' });
+    const data = await new ImpossibleList(tempDir).load();
+    expect(data.entries[0]!.task).toBe('sum these');
   });
 
   it('an unreadable check never changes the answer', async () => {

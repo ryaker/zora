@@ -80,7 +80,7 @@ import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { createShowCardTool } from '../tools/show-card-tool.js';
 import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
-import type { RoutineDeliverer } from '../routines/routine-manager.js';
+import { stripRoutineDeliveryNote, type RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { cardToText } from '../channels/cards/render-text.js';
 import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
@@ -1296,9 +1296,11 @@ export class Orchestrator {
     const jobId = options.jobId ?? `job_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     // #374: the card this task laid out, so the check before done reads the
     // whole answer: with a card, the reply text is only a line introducing it.
+    // The caller gets the card once the answer is final (below), so a
+    // revision that drops or replaces the card can't leave a stale one behind.
     let shownCard: ReplyCard | undefined;
     const onReplyCard = options.onReplyCard
-      ? (card: ReplyCard) => { shownCard = card; options.onReplyCard!(card); }
+      ? (card: ReplyCard) => { shownCard = card; }
       : undefined;
 
     // SEC-10: Create a scoped capability token for this job
@@ -1522,8 +1524,13 @@ export class Orchestrator {
       // #357: check the answer against the ask before it is reported done.
       // Inside the try: a revision turn still needs this job's token and hooks.
       if (options.doneCheck !== false && !options.images?.length) {
-        execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor, () => shownCard);
+        execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor, {
+          get: () => shownCard,
+          set: (card) => { shownCard = card; },
+        });
       }
+      // #374: hand over the final answer's card (see onReplyCard above).
+      if (shownCard && options.onReplyCard) options.onReplyCard(shownCard);
     } finally {
       this._activeTokens.delete(jobId);
       this._hookBridges.delete(jobId);
@@ -2932,7 +2939,11 @@ export class Orchestrator {
           // other route to the same end (a routine run on 2026-12-10 tried curl,
           // the browser, subagents and skills after one refusal). Text only: the
           // decision is the token's.
-          if (!toolResult.allowed) return { behavior: 'deny' as const, message: `${toolResult.reason ?? 'Tool denied by capability token'}. ${FIXED_TOOLSET_NOTE}` };
+          if (!toolResult.allowed) {
+            const reason = toolResult.reason ?? 'Tool denied by capability token';
+            // Only for "not in the allowlist": an expired token denies everything.
+            return { behavior: 'deny' as const, message: /not in token's allowed tools/.test(reason) ? `${reason}. ${FIXED_TOOLSET_NOTE}` : reason };
+          }
         }
         const pathArg = input['path'] as string | undefined;
         if (pathArg) {
@@ -3250,13 +3261,13 @@ export class Orchestrator {
     result: string,
     onEvent: (event: AgentEvent) => void,
     compressor: ContextCompressor | null,
-    shownCard: () => ReplyCard | undefined = () => undefined,
+    card: { get: () => ReplyCard | undefined; set: (card: ReplyCard | undefined) => void } = { get: () => undefined, set: () => {} },
   ): Promise<string> {
     const cfg = this._config.done_check ?? {};
     // #374: what the person will see is the reply plus any card it carries.
     const seen = (reply: string): string => {
-      const card = shownCard();
-      return card ? [reply, cardToText(card)].filter(Boolean).join('\n\n') : reply;
+      const shown = card.get();
+      return shown ? [reply, cardToText(shown)].filter(Boolean).join('\n\n') : reply;
     };
     if (cfg.enabled === false || !this._primaryProviderConfig()) return result;
     // A subagent's answer goes back to the task that called it, which is checked.
@@ -3271,11 +3282,13 @@ export class Orchestrator {
 
     let answer = result;
     let last: DoneCheckResult = first;
+    const firstCard = card.get();
     if (cfg.revise !== false && !this._haltSwitch?.isHalted()) {
       try {
         const revCtx: TaskContext = {
           ...ctx,
-          task: buildRevisionPrompt(ctx.task, result, first.reason ?? 'the answer does not do what was asked'),
+          // #374: the reviser sees the whole first answer, card included.
+          task: buildRevisionPrompt(ctx.task, seen(result), first.reason ?? 'the answer does not do what was asked'),
           history: this._transformContext(ctx.history, 1),
         };
         const provider = await this._router.selectProvider(revCtx);
@@ -3290,13 +3303,19 @@ export class Orchestrator {
         // A revision that fails is over: it must not resurface later from the
         // retry queue, where its answer would reach nobody. Cleared in submitTask.
         this._noRetryJobs.add(ctx.jobId);
+        // #374: the revised answer carries only the card it lays out itself.
+        card.set(undefined);
         // MAX_INJECTION_LOOPS: an onTaskEnd hook may not chain a follow-up off the revision.
         const revised = await this._executeWithProvider(provider, revCtx, onEvent, 0, Orchestrator.MAX_INJECTION_LOOPS, compressor);
         if (revised.trim()) {
           answer = revised;
           last = await this._runDoneCheck(ctx.task, seen(answer), ctx.jobId);
+        } else {
+          card.set(firstCard);
         }
       } catch (err) {
+        // The first answer goes out, with its own card.
+        card.set(firstCard);
         if (err instanceof HaltedError) throw err;
         log.warn({ jobId: ctx.jobId, err: err instanceof Error ? err.message : String(err) }, 'Revision after a failed check did not finish; sending the first answer');
       }
@@ -3305,7 +3324,9 @@ export class Orchestrator {
 
     const reason = last.reason ?? first.reason ?? 'the answer does not do what was asked';
     await this._getImpossibleList().record({
-      task: ctx.task,
+      // #374: a routine's delivery note is about that run, not the task: a
+      // read-only rerun posts nothing, and the note names the channel.
+      task: stripRoutineDeliveryNote(ctx.task),
       origin: ctx.origin?.label ?? 'unknown',
       model: this.primaryModelLabel() ?? 'unknown',
       reason,

@@ -54,7 +54,13 @@ export type RoutineTaskSubmitter = (options: {
  * Zora herself. Injected by the Orchestrator once channel adapters exist;
  * routines can fire before that, so it is looked up at run time.
  */
-export type RoutineDeliverer = (target: RoutinePostTo, text: string, card?: ReplyCard) => Promise<void>;
+export type RoutineDeliverer = ((target: RoutinePostTo, text: string, card?: ReplyCard) => Promise<void>) & {
+  /** #374: whether a target adapter can show a card; without it, no card is offered. */
+  showsCards?: (adapter: string) => boolean;
+};
+
+const DELIVERY_NOTE_START = '[Scheduled run of your routine ';
+const DELIVERY_NOTE_END = '(end of delivery note)]\n\n';
 
 /**
  * #374: what a run that posts somewhere is told about delivery. The weekday
@@ -66,19 +72,34 @@ export type RoutineDeliverer = (target: RoutinePostTo, text: string, card?: Repl
  * RoutineManager posts the final reply itself (below), so the run only has to
  * write the update. Prepended by RoutineManager, never taken from model input.
  */
-export function routineDeliveryNote(name: string, target: RoutinePostTo): string {
+export function routineDeliveryNote(
+  name: string,
+  target: RoutinePostTo,
+  opts: { reportOnly: boolean; cards: boolean },
+): string {
   const where = target.channel === 'direct'
     ? `a ${target.adapter} direct message`
     : `${target.adapter} channel ${target.channel}`;
   return [
-    `[Scheduled run of your routine "${name}". How delivery works:`,
+    `${DELIVERY_NOTE_START}"${name}". How delivery works:`,
     `- Your final reply is posted automatically, as you, to ${where}, the moment you finish. That is the delivery: you do not post it yourself.`,
-    '- Do not send it yourself by any route: no send tool, shell, curl, browser, subagent, skill or permission request. Those are refused or would post it twice, and the update is already going out.',
+    opts.reportOnly
+      ? '- This run is report-only and has no send tool, by design. Do not try the shell, curl, the browser, subagents, skills or permission requests to reach the channel: they are refused, and the update is already going out.'
+      : '- Do not post the final update to that conversation yourself by any other route: it would arrive twice.',
     '- So write the finished update itself as your final reply. Not a note about it, not a draft "ready to paste", and no remarks about posting or delivery.',
-    `- For a structured report (sections, lists of PRs, status), lay it out with ${SHOW_CARD_TOOL_NAME} and keep the reply text to a line or two that introduces it.`,
-    '- If one of your own steps fails, say what in one line inside the update and carry on with the rest.]',
-    '',
+    ...(opts.cards
+      ? [`- For a structured report (sections, lists of PRs, status), lay it out with ${SHOW_CARD_TOOL_NAME} and keep the reply text to a line or two that introduces it.`]
+      : []),
+    '- If one of your own steps fails, say what in one line inside the update and carry on with the rest.',
+    DELIVERY_NOTE_END,
   ].join('\n');
+}
+
+/** #374: the task without the delivery note RoutineManager put in front of it. */
+export function stripRoutineDeliveryNote(prompt: string): string {
+  if (!prompt.startsWith(DELIVERY_NOTE_START)) return prompt;
+  const end = prompt.indexOf(DELIVERY_NOTE_END);
+  return end === -1 ? prompt : prompt.slice(end + DELIVERY_NOTE_END.length);
 }
 
 /** #353: a Slack message holds ~40k chars; keep a failure note short. */
@@ -396,16 +417,21 @@ export class RoutineManager {
     const { routine, task } = definition;
     let result: string;
     let card: ReplyCard | undefined;
-    const posts = Boolean(routine.post_to);
+    const reportOnly = routine.does === 'notify';
+    // #374: cards only where the target can show them (Slack today), as for channel replies.
+    const posts = routine.post_to !== undefined
+      && Boolean(this._deliver?.()?.showsCards?.(routine.post_to.adapter));
     try {
       result = await this._submitTask({
         // #374: a run that posts is told its reply is the post (see routineDeliveryNote).
-        prompt: routine.post_to ? routineDeliveryNote(routine.name, routine.post_to) + task.prompt : task.prompt,
+        prompt: routine.post_to
+          ? routineDeliveryNote(routine.name, routine.post_to, { reportOnly, cards: posts }) + task.prompt
+          : task.prompt,
         model: routine.model_preference,
         maxCostTier: routine.max_cost_tier,
         // #374: show_card only lays out the reply RoutineManager is already
         // posting to the routine's fixed target; it sends nothing itself.
-        toolAllowlist: routine.does === 'notify'
+        toolAllowlist: reportOnly
           ? [...NOTIFY_ROUTINE_TOOLS, ...(posts ? [qualifyZoraToolName(SHOW_CARD_TOOL_NAME)] : [])]
           : undefined,
         ...(posts ? { onReplyCard: (c: ReplyCard) => { card = c; } } : {}),
