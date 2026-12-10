@@ -118,6 +118,9 @@ import type { SettingsNotInEffectNotice } from '../providers/claude-provider.js'
 import { ClaudeProvider } from '../providers/claude-provider.js';
 import { buildRuntimeFacts, reportedModel, withRuntimeFacts, zoraBuild } from './runtime-facts.js';
 
+
+/** #374: appended to a tool-allowlist denial on a scoped job (notify routines). */
+export const FIXED_TOOLSET_NOTE = 'This task was given a fixed set of tools; other tools or routes to the same end are refused too, so carry on with the tools you have.';
 const log = createLogger('orchestrator');
 
 /**
@@ -2925,7 +2928,11 @@ export class Orchestrator {
         // from any ordinary task that runs past 30 minutes.
         if (token.allowedTools.length > 0) {
           const toolResult = enforceCapability(token, { type: 'tool', target: tool });
-          if (!toolResult.allowed) return { behavior: 'deny' as const, message: toolResult.reason ?? 'Tool denied by capability token' };
+          // #374: say the set is fixed, so the model stops instead of trying every
+          // other route to the same end (a routine run on 2026-12-10 tried curl,
+          // the browser, subagents and skills after one refusal). Text only: the
+          // decision is the token's.
+          if (!toolResult.allowed) return { behavior: 'deny' as const, message: `${toolResult.reason ?? 'Tool denied by capability token'}. ${FIXED_TOOLSET_NOTE}` };
         }
         const pathArg = input['path'] as string | undefined;
         if (pathArg) {

@@ -128,10 +128,7 @@ function _enforceTool(token: WorkerCapabilityToken, toolName: string): Enforceme
   // `Bash` — so it never showed up as a hole, only as a worker that mysteriously
   // could not run anything it was granted. Same normaliser as every other gate.
   if (!toolFilterMatches(token.allowedTools, toolName)) {
-    // #374: say that the set is fixed, so the model stops instead of trying
-    // every other route to the same end (a routine run on 2026-12-10 tried
-    // curl, the browser, subagents and skills after one refusal).
-    return { allowed: false, reason: `Tool '${toolName}' is not in token's allowed tools. This task was given a fixed set of tools; other tools or routes to the same end are refused too, so carry on with the tools you have.` };
+    return { allowed: false, reason: `Tool '${toolName}' is not in token's allowed tools` };
   }
 
   return { allowed: true };
