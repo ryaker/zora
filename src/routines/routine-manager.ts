@@ -73,7 +73,7 @@ export function routineDeliveryNote(name: string, target: RoutinePostTo): string
   return [
     `[Scheduled run of your routine "${name}". How delivery works:`,
     `- Your final reply is posted automatically, as you, to ${where}, the moment you finish. That is the delivery: you do not post it yourself.`,
-    '- This run has no send tool, by design. Do not look for one, and do not try the shell, curl, the browser, subagents, skills or permission requests to reach the channel: they are refused, and the update is already going out.',
+    '- Do not send it yourself by any route: no send tool, shell, curl, browser, subagent, skill or permission request. Those are refused or would post it twice, and the update is already going out.',
     '- So write the finished update itself as your final reply. Not a note about it, not a draft "ready to paste", and no remarks about posting or delivery.',
     `- For a structured report (sections, lists of PRs, status), lay it out with ${SHOW_CARD_TOOL_NAME} and keep the reply text to a line or two that introduces it.`,
     '- If one of your own steps fails, say what in one line inside the update and carry on with the rest.]',
