@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import fs from 'node:fs';
-import { Orchestrator } from '../../../src/orchestrator/orchestrator.js';
+import { Orchestrator, FIXED_TOOLSET_NOTE } from '../../../src/orchestrator/orchestrator.js';
 import { createCapabilityToken } from '../../../src/security/capability-tokens.js';
 import { DEFAULT_CONFIG } from '../../../src/config/defaults.js';
 import { MockProvider } from '../../fixtures/mock-provider.js';
@@ -608,6 +608,8 @@ describe('PERF-06 — custom tools built once at boot', () => {
       const r = await canUse(denied, { command: 'ls', path: '/tmp/x' }, { signal });
       expect(r.behavior).toBe('deny');
       expect(r.message).toMatch(/not in token's allowed tools/);
+      // #374: the hint keys on that wording; a reworded denial must fail here.
+      expect(r.message).toContain(FIXED_TOOLSET_NOTE);
     }
   }, 30_000);
 

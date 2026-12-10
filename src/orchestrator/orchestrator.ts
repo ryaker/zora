@@ -1374,10 +1374,15 @@ export class Orchestrator {
       log.warn({ jobId }, 'Prompt injection pattern detected in user input — sanitized');
     }
 
+    // #374: a routine's delivery note is about how this run is delivered, not
+    // what it is for. Its words ("curl", "post", "send", "slack") must not
+    // widen the goal that drift detection, routing and skill synthesis read.
+    const goalPrompt = stripRoutineDeliveryNote(sanitizedPrompt);
+
     // ASI01: Create signed intent capsule for goal drift detection
     if (this._intentCapsuleManager) {
-      const inferredCategories = this._intentCapsuleManager.inferCategories(sanitizedPrompt);
-      this._intentCapsuleManager.createCapsule(sanitizedPrompt, {
+      const inferredCategories = this._intentCapsuleManager.inferCategories(goalPrompt);
+      this._intentCapsuleManager.createCapsule(goalPrompt, {
         // Only set allowedActionCategories when constraints were actually inferred.
         // Passing an empty array would block all actions; undefined means no restriction.
         allowedActionCategories: inferredCategories.length > 0 ? inferredCategories : undefined,
@@ -1388,7 +1393,7 @@ export class Orchestrator {
     }
 
     // Classify task for routing
-    const classification = this._router.classifyTask(sanitizedPrompt);
+    const classification = this._router.classifyTask(goalPrompt);
 
     // Custom tools (permissions + memory tools + recall_context).
     // PERF-06: built once at boot — nothing in the definitions is per-task. The
@@ -1542,7 +1547,7 @@ export class Orchestrator {
     // Post-session: await skill synthesis so CLI mode doesn't exit before confirmation/write
     try {
       await this._skillSynthesizer.maybeGenerateSkill({
-        taskDescription: sanitizedPrompt,
+        taskDescription: goalPrompt,
         toolCalls: _skillToolCalls,
         turns: _skillTurns,
       });
@@ -3307,7 +3312,8 @@ export class Orchestrator {
         card.set(undefined);
         // MAX_INJECTION_LOOPS: an onTaskEnd hook may not chain a follow-up off the revision.
         const revised = await this._executeWithProvider(provider, revCtx, onEvent, 0, Orchestrator.MAX_INJECTION_LOOPS, compressor);
-        if (revised.trim()) {
+        // #374: a revision may answer with a card and no text.
+        if (revised.trim() || card.get()) {
           answer = revised;
           last = await this._runDoneCheck(ctx.task, seen(answer), ctx.jobId);
         } else {

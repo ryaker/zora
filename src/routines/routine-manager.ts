@@ -90,9 +90,15 @@ export function routineDeliveryNote(
     ...(opts.cards
       ? [`- For a structured report (sections, lists of PRs, status), lay it out with ${SHOW_CARD_TOOL_NAME} and keep the reply text to a line or two that introduces it.`]
       : []),
+    ...(opts.cards ? ['- Do not put buttons on that card: nobody can answer them from a scheduled post.'] : []),
     '- If one of your own steps fails, say what in one line inside the update and carry on with the rest.',
     DELIVERY_NOTE_END,
   ].join('\n');
+}
+
+function withoutButtons(card: ReplyCard): ReplyCard | undefined {
+  const blocks = card.blocks.filter((b) => b.type !== 'buttons');
+  return blocks.length ? { ...card, blocks } : undefined;
 }
 
 /** #374: the task without the delivery note RoutineManager put in front of it. */
@@ -419,12 +425,13 @@ export class RoutineManager {
     let card: ReplyCard | undefined;
     const reportOnly = routine.does === 'notify';
     // #374: cards only where the target can show them (Slack today), as for channel replies.
-    const posts = routine.post_to !== undefined
-      && Boolean(this._deliver?.()?.showsCards?.(routine.post_to.adapter));
+    // #374: the note promises delivery, so only when something can deliver.
+    const deliverer = routine.post_to ? this._deliver?.() : undefined;
+    const posts = routine.post_to !== undefined && Boolean(deliverer?.showsCards?.(routine.post_to.adapter));
     try {
       result = await this._submitTask({
         // #374: a run that posts is told its reply is the post (see routineDeliveryNote).
-        prompt: routine.post_to
+        prompt: routine.post_to && deliverer
           ? routineDeliveryNote(routine.name, routine.post_to, { reportOnly, cards: posts }) + task.prompt
           : task.prompt,
         model: routine.model_preference,
@@ -434,7 +441,10 @@ export class RoutineManager {
         toolAllowlist: reportOnly
           ? [...NOTIFY_ROUTINE_TOOLS, ...(posts ? [qualifyZoraToolName(SHOW_CARD_TOOL_NAME)] : [])]
           : undefined,
-        ...(posts ? { onReplyCard: (c: ReplyCard) => { card = c; } } : {}),
+        // #374: no buttons on a routine's card. A press comes back as a bare
+        // message ("Yes"), and a routine post is not in the conversation
+        // history that would say what it answers.
+        ...(posts ? { onReplyCard: (c: ReplyCard) => { card = withoutButtons(c); } } : {}),
         ...(routine.grants?.length
           ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, ...(g.branches ? { branches: [...g.branches] } : {}), ...(g.remotes ? { remotes: [...g.remotes] } : {}), ...(g.destinations ? { destinations: [...g.destinations] } : {}) })) }
           : {}),

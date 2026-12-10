@@ -24,6 +24,7 @@ class ScriptedProvider implements LLMProvider {
   /** #374: cards the first answer / the revision lay out with show_card. */
   taskCard: unknown;
   reviseCard: unknown;
+  reviseText = 'revised answer';
   constructor(readonly name: string) {}
   async isAvailable(): Promise<boolean> { return true; }
   async checkAuth(): Promise<AuthStatus> { return { valid: true, expiresAt: null, canAutoRefresh: true, requiresInteraction: false }; }
@@ -36,7 +37,7 @@ class ScriptedProvider implements LLMProvider {
     } else if (task.task.startsWith('Before your answer was sent')) {
       this.calls.push({ kind: 'revise', task });
       if (this.reviseCard) await task.customTools?.find((t) => t.name === 'show_card')?.handler(this.reviseCard as Record<string, unknown>);
-      text = 'revised answer';
+      text = this.reviseText;
     } else {
       this.calls.push({ kind: 'task', task });
       if (this.taskCard) await task.customTools?.find((t) => t.name === 'show_card')?.handler(this.taskCard as Record<string, unknown>);
@@ -219,6 +220,18 @@ describe('check before done (#357)', () => {
     provider.checkAnswers = ['FAIL: merges missing', 'PASS'];
     const cards: unknown[] = [];
     await orchestrator.submitTask({ prompt: 'daily update', onReplyCard: (c) => cards.push(c) });
+    expect(cards).toEqual([CARD_B]);
+  });
+
+  it('#374: a revision that answers with only a card is kept', async () => {
+    await boot();
+    provider.taskCard = CARD_A;
+    provider.reviseCard = CARD_B;
+    provider.reviseText = '';
+    provider.checkAnswers = ['FAIL: merges missing', 'PASS'];
+    const cards: unknown[] = [];
+    const out = await orchestrator.submitTask({ prompt: 'daily update', onReplyCard: (c) => cards.push(c) });
+    expect(out).toBe('');
     expect(cards).toEqual([CARD_B]);
   });
 

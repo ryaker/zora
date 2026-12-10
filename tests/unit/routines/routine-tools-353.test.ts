@@ -202,6 +202,24 @@ describe('RoutineManager delivery and validation (#353)', () => {
     expect(deliver).toHaveBeenCalledWith(HERE, 'Here is today.', card);
   });
 
+  it('#374: buttons are dropped from a routine card; a card of only buttons is dropped', async () => {
+    const mixed = { blocks: [{ type: 'text', markdown: 'hi' }, { type: 'buttons', options: [{ label: 'Yes' }] }] };
+    const onlyButtons = { blocks: [{ type: 'buttons', options: [{ label: 'Yes' }] }] };
+    const deliver = Object.assign(vi.fn().mockResolvedValue(undefined), { showsCards: () => true });
+    for (const c of [mixed, onlyButtons]) {
+      const submit = vi.fn().mockImplementation(async (opts: { onReplyCard?: (x: unknown) => void }) => { opts.onReplyCard?.(c); return 'text'; });
+      await new RoutineManager(submit, base, 1000, () => deliver).runRoutine(def());
+    }
+    expect(deliver.mock.calls[0]).toEqual([HERE, 'text', { blocks: [{ type: 'text', markdown: 'hi' }] }]);
+    expect(deliver.mock.calls[1]).toEqual([HERE, 'text']);
+  });
+
+  it('#374: with nothing to deliver, the run is not promised delivery', async () => {
+    const submit = vi.fn().mockResolvedValue('ok');
+    await new RoutineManager(submit, base, 1000, () => undefined).runRoutine(def());
+    expect(submit.mock.calls[0]![0].prompt).toBe('report');
+  });
+
   it('#374: a routine without post_to keeps its prompt and gets no show_card', async () => {
     const submit = vi.fn().mockResolvedValue('ok');
     const m = new RoutineManager(submit, base, 1000, () => Object.assign(vi.fn(), { showsCards: () => true }));
