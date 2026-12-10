@@ -47,6 +47,8 @@ export type RoutineTaskSubmitter = (options: {
    * lays out is posted with the result.
    */
   onReplyCard?: (card: ReplyCard) => void;
+  /** #374: see routineDeliveryNote; kept apart from the prompt. */
+  deliveryNote?: string;
 }) => Promise<string>;
 
 /**
@@ -59,8 +61,7 @@ export type RoutineDeliverer = ((target: RoutinePostTo, text: string, card?: Rep
   showsCards?: (adapter: string) => boolean;
 };
 
-const DELIVERY_NOTE_START = '[Scheduled run of your routine ';
-const DELIVERY_NOTE_END = '(end of delivery note)]\n\n';
+
 
 /**
  * #374: what a run that posts somewhere is told about delivery. The weekday
@@ -70,7 +71,8 @@ const DELIVERY_NOTE_END = '(end of delivery note)]\n\n';
  * request_permissions, curl, the browser, subagents and skills to reach
  * Slack, and posted a table of those refusals as "I could not post it".
  * RoutineManager posts the final reply itself (below), so the run only has to
- * write the update. Prepended by RoutineManager, never taken from model input.
+ * write the update. Sent as the task's deliveryNote by RoutineManager, never
+ * taken from model input or prompt text.
  */
 export function routineDeliveryNote(
   name: string,
@@ -81,7 +83,7 @@ export function routineDeliveryNote(
     ? `a ${target.adapter} direct message`
     : `${target.adapter} channel ${target.channel}`;
   return [
-    `${DELIVERY_NOTE_START}"${name}". How delivery works:`,
+    `[Scheduled run of your routine "${name}". How delivery works:`,
     `- Your final reply is posted automatically, as you, to ${where}, the moment you finish. That is the delivery: you do not post it yourself.`,
     opts.reportOnly
       ? '- This run is report-only and has no send tool, by design. Do not try the shell, curl, the browser, subagents, skills or permission requests to reach the channel: they are refused, and the update is already going out.'
@@ -92,7 +94,9 @@ export function routineDeliveryNote(
       : []),
     ...(opts.cards ? ['- Do not put buttons on that card: nobody can answer them from a scheduled post.'] : []),
     '- If one of your own steps fails, say what in one line inside the update and carry on with the rest.',
-    DELIVERY_NOTE_END,
+    'End of delivery note.]',
+    '',
+    '',
   ].join('\n');
 }
 
@@ -101,12 +105,6 @@ function withoutButtons(card: ReplyCard): ReplyCard | undefined {
   return blocks.length ? { ...card, blocks } : undefined;
 }
 
-/** #374: the task without the delivery note RoutineManager put in front of it. */
-export function stripRoutineDeliveryNote(prompt: string): string {
-  if (!prompt.startsWith(DELIVERY_NOTE_START)) return prompt;
-  const end = prompt.indexOf(DELIVERY_NOTE_END);
-  return end === -1 ? prompt : prompt.slice(end + DELIVERY_NOTE_END.length);
-}
 
 /** #353: a Slack message holds ~40k chars; keep a failure note short. */
 const MAX_FAILURE_NOTE = 300;
@@ -431,9 +429,10 @@ export class RoutineManager {
     try {
       result = await this._submitTask({
         // #374: a run that posts is told its reply is the post (see routineDeliveryNote).
-        prompt: routine.post_to && deliverer
-          ? routineDeliveryNote(routine.name, routine.post_to, { reportOnly, cards: posts }) + task.prompt
-          : task.prompt,
+        prompt: task.prompt,
+        ...(routine.post_to && deliverer
+          ? { deliveryNote: routineDeliveryNote(routine.name, routine.post_to, { reportOnly, cards: posts }) }
+          : {}),
         model: routine.model_preference,
         maxCostTier: routine.max_cost_tier,
         // #374: show_card only lays out the reply RoutineManager is already

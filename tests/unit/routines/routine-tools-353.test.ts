@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import * as smol from 'smol-toml';
-import { RoutineManager, isValidPostTo, isValidTimeZone, routineDeliveryNote, stripRoutineDeliveryNote } from '../../../src/routines/routine-manager.js';
+import { RoutineManager, isValidPostTo, isValidTimeZone, routineDeliveryNote } from '../../../src/routines/routine-manager.js';
 import { createRoutineTools, scheduleProblem, MAX_ZORA_ROUTINES } from '../../../src/tools/routine-tools.js';
 import { NOTIFY_ROUTINE_TOOLS } from '../../../src/security/tool-names.js';
 import { isOwnerDefaultTool } from '../../../src/channels/owner-defaults.js';
@@ -163,10 +163,11 @@ describe('RoutineManager delivery and validation (#353)', () => {
     const m = new RoutineManager(submit, base, 1000, () => deliver);
     await m.runRoutine(def());
     const opts = submit.mock.calls[0]![0];
-    expect(opts.prompt).toBe(routineDeliveryNote('r', HERE, { reportOnly: true, cards: true }) + 'report');
-    expect(opts.prompt).toMatch(/posted automatically/);
-    expect(opts.prompt).toMatch(/show_card/);
-    expect(stripRoutineDeliveryNote(opts.prompt)).toBe('report');
+    // The note travels apart from the prompt, so it never shapes the goal.
+    expect(opts.prompt).toBe('report');
+    expect(opts.deliveryNote).toBe(routineDeliveryNote('r', HERE, { reportOnly: true, cards: true }));
+    expect(opts.deliveryNote).toMatch(/posted automatically/);
+    expect(opts.deliveryNote).toMatch(/show_card/);
     expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS, 'mcp__zora-tools__show_card']);
     expect(typeof opts.onReplyCard).toBe('function');
   });
@@ -177,8 +178,8 @@ describe('RoutineManager delivery and validation (#353)', () => {
     const m = new RoutineManager(submit, base, 1000, () => deliver);
     await m.runRoutine(def());
     const opts = submit.mock.calls[0]![0];
-    expect(opts.prompt).toMatch(/posted automatically/);
-    expect(opts.prompt).not.toMatch(/show_card/);
+    expect(opts.deliveryNote).toMatch(/posted automatically/);
+    expect(opts.deliveryNote).not.toMatch(/show_card/);
     expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS]);
     expect(opts.onReplyCard).toBeUndefined();
   });
@@ -187,7 +188,6 @@ describe('RoutineManager delivery and validation (#353)', () => {
     const note = routineDeliveryNote('r', HERE, { reportOnly: false, cards: false });
     expect(note).toMatch(/posted automatically/);
     expect(note).not.toMatch(/refused|no send tool/);
-    expect(stripRoutineDeliveryNote('plain task')).toBe('plain task');
   });
 
   it('#374: a card laid out by the run is posted with the result', async () => {
@@ -218,6 +218,7 @@ describe('RoutineManager delivery and validation (#353)', () => {
     const submit = vi.fn().mockResolvedValue('ok');
     await new RoutineManager(submit, base, 1000, () => undefined).runRoutine(def());
     expect(submit.mock.calls[0]![0].prompt).toBe('report');
+    expect(submit.mock.calls[0]![0].deliveryNote).toBeUndefined();
   });
 
   it('#374: a routine without post_to keeps its prompt and gets no show_card', async () => {
@@ -226,6 +227,7 @@ describe('RoutineManager delivery and validation (#353)', () => {
     await m.runRoutine({ routine: { name: 'q', schedule: '0 8 * * *', does: 'notify' }, task: { prompt: 'report' } } as RoutineDefinition);
     const opts = submit.mock.calls[0]![0];
     expect(opts.prompt).toBe('report');
+    expect(opts.deliveryNote).toBeUndefined();
     expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS]);
     expect(opts.onReplyCard).toBeUndefined();
   });

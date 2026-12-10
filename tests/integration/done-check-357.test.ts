@@ -247,7 +247,9 @@ describe('check before done (#357)', () => {
     await boot();
     provider.checkAnswers = ['FAIL: x', 'FAIL: y'];
     const { routineDeliveryNote } = await import('../../src/routines/routine-manager.js');
-    await orchestrator.submitTask({ prompt: routineDeliveryNote('r', { adapter: 'slack', channel: 'C1' }, { reportOnly: true, cards: false }) + 'sum these' });
+    await orchestrator.submitTask({ prompt: 'sum these', deliveryNote: routineDeliveryNote('r', { adapter: 'slack', channel: 'C1' }, { reportOnly: true, cards: false }) });
+    // The model saw the note; the list keeps only the task.
+    expect(provider.calls[0]!.task.task).toMatch(/^\[Scheduled run of your routine "r"[\s\S]*End of delivery note\.\]\n\nsum these$/);
     const data = await new ImpossibleList(tempDir).load();
     expect(data.entries[0]!.task).toBe('sum these');
   });

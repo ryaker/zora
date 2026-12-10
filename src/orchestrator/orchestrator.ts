@@ -80,7 +80,7 @@ import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { createShowCardTool } from '../tools/show-card-tool.js';
 import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
-import { stripRoutineDeliveryNote, type RoutineDeliverer } from '../routines/routine-manager.js';
+import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { cardToText } from '../channels/cards/render-text.js';
 import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
@@ -200,6 +200,12 @@ export interface SubmitTaskOptions {
   replyTarget?: RoutinePostTo;
   /** #353: set by RoutineManager's submitter: a routine run is not offered routine tools. */
   routineRun?: boolean;
+  /**
+   * #374: how a routine run's reply is delivered, put in front of the task
+   * the model sees. Set only by RoutineManager's submitter; kept out of the
+   * goal (intent capsule, routing, skills, IMPOSSIBLE list).
+   */
+  deliveryNote?: string;
   /**
    * #357: false skips the check before "done" for this task. Set by internal
    * submitters that run their own check (IMPOSSIBLE list reruns).
@@ -846,6 +852,7 @@ export class Orchestrator {
           toolAllowlist: opts.toolAllowlist,
           grants: opts.grants,
           routineRun: true,
+          ...(opts.deliveryNote ? { deliveryNote: opts.deliveryNote } : {}),
           // #374: a routine that posts can lay its result out as a card.
           ...(opts.onReplyCard ? { onReplyCard: opts.onReplyCard } : {}),
         }),
@@ -1375,9 +1382,11 @@ export class Orchestrator {
     }
 
     // #374: a routine's delivery note is about how this run is delivered, not
-    // what it is for. Its words ("curl", "post", "send", "slack") must not
-    // widen the goal that drift detection, routing and skill synthesis read.
-    const goalPrompt = stripRoutineDeliveryNote(sanitizedPrompt);
+    // what it is for. It comes in its own internal field (never from prompt
+    // text a sender could imitate), reaches only the model's task, and its
+    // words ("curl", "post", "send") never widen the goal that drift
+    // detection, routing, skill synthesis and the IMPOSSIBLE list read.
+    const goalPrompt = sanitizedPrompt;
 
     // ASI01: Create signed intent capsule for goal drift detection
     if (this._intentCapsuleManager) {
@@ -1425,7 +1434,7 @@ export class Orchestrator {
     // Build task context
     const taskContext: TaskContext = {
       jobId,
-      task: sanitizedPrompt,
+      task: options.deliveryNote ? options.deliveryNote + sanitizedPrompt : sanitizedPrompt,
       requiredCapabilities: [],
       complexity: classification.complexity,
       resourceType: classification.resourceType,
@@ -1532,7 +1541,7 @@ export class Orchestrator {
         execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor, {
           get: () => shownCard,
           set: (card) => { shownCard = card; },
-        });
+        }, goalPrompt);
       }
       // #374: hand over the final answer's card (see onReplyCard above).
       if (shownCard && options.onReplyCard) options.onReplyCard(shownCard);
@@ -3267,6 +3276,8 @@ export class Orchestrator {
     onEvent: (event: AgentEvent) => void,
     compressor: ContextCompressor | null,
     card: { get: () => ReplyCard | undefined; set: (card: ReplyCard | undefined) => void } = { get: () => undefined, set: () => {} },
+    /** #374: the task as the IMPOSSIBLE list records it (no delivery note). */
+    recordTask: string = ctx.task,
   ): Promise<string> {
     const cfg = this._config.done_check ?? {};
     // #374: what the person will see is the reply plus any card it carries.
@@ -3332,7 +3343,7 @@ export class Orchestrator {
     await this._getImpossibleList().record({
       // #374: a routine's delivery note is about that run, not the task: a
       // read-only rerun posts nothing, and the note names the channel.
-      task: stripRoutineDeliveryNote(ctx.task),
+      task: recordTask,
       origin: ctx.origin?.label ?? 'unknown',
       model: this.primaryModelLabel() ?? 'unknown',
       reason,
