@@ -82,6 +82,7 @@ import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
 import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
+import { cardToText } from '../channels/cards/render-text.js';
 import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
 import { createBrowserTools } from '../tools/browser/browser-tools.js';
 import { ValidationPipeline } from '../memory/validation-pipeline.js';
@@ -842,6 +843,8 @@ export class Orchestrator {
           toolAllowlist: opts.toolAllowlist,
           grants: opts.grants,
           routineRun: true,
+          // #374: a routine that posts can lay its result out as a card.
+          ...(opts.onReplyCard ? { onReplyCard: opts.onReplyCard } : {}),
         }),
         this._baseDir,
         undefined,
@@ -1288,6 +1291,12 @@ export class Orchestrator {
     // not a subagent. The caller gets a plain error it can show the sender.
     if (this._haltSwitch?.isHalted()) throw new HaltedError();
     const jobId = options.jobId ?? `job_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    // #374: the card this task laid out, so the check before done reads the
+    // whole answer: with a card, the reply text is only a line introducing it.
+    let shownCard: ReplyCard | undefined;
+    const onReplyCard = options.onReplyCard
+      ? (card: ReplyCard) => { shownCard = card; options.onReplyCard!(card); }
+      : undefined;
 
     // SEC-10: Create a scoped capability token for this job
     const capToken = createCapabilityToken(jobId, this._policy, (options.toolAllowlist?.length || options.grants?.length) ? { ...(options.toolAllowlist?.length ? { allowedTools: options.toolAllowlist } : {}), ...(options.grants?.length ? { grants: options.grants } : {}) } : undefined);
@@ -1424,7 +1433,7 @@ export class Orchestrator {
       // so it is added here rather than to the boot-time set.
       customTools: [
         ...customTools,
-        ...(options.onReplyCard ? [createShowCardTool(options.onReplyCard)] : []),
+        ...(onReplyCard ? [createShowCardTool(onReplyCard)] : []),
         ...this._routineToolsFor(options, origin),
         ...this._githubToolFor(origin),
       ],
@@ -1510,7 +1519,7 @@ export class Orchestrator {
       // #357: check the answer against the ask before it is reported done.
       // Inside the try: a revision turn still needs this job's token and hooks.
       if (options.doneCheck !== false && !options.images?.length) {
-        execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor);
+        execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor, () => shownCard);
       }
     } finally {
       this._activeTokens.delete(jobId);
@@ -3234,13 +3243,19 @@ export class Orchestrator {
     result: string,
     onEvent: (event: AgentEvent) => void,
     compressor: ContextCompressor | null,
+    shownCard: () => ReplyCard | undefined = () => undefined,
   ): Promise<string> {
     const cfg = this._config.done_check ?? {};
+    // #374: what the person will see is the reply plus any card it carries.
+    const seen = (reply: string): string => {
+      const card = shownCard();
+      return card ? [reply, cardToText(card)].filter(Boolean).join('\n\n') : reply;
+    };
     if (cfg.enabled === false || !this._primaryProviderConfig()) return result;
     // A subagent's answer goes back to the task that called it, which is checked.
     if (ctx.origin === DELEGATED_ORIGIN) return result;
 
-    const first = await this._runDoneCheck(ctx.task, result, ctx.jobId);
+    const first = await this._runDoneCheck(ctx.task, seen(result), ctx.jobId);
     if (first.verdict !== 'fail') {
       log.debug({ jobId: ctx.jobId, verdict: first.verdict, checker: first.checker }, 'Check before done');
       return result;
@@ -3272,7 +3287,7 @@ export class Orchestrator {
         const revised = await this._executeWithProvider(provider, revCtx, onEvent, 0, Orchestrator.MAX_INJECTION_LOOPS, compressor);
         if (revised.trim()) {
           answer = revised;
-          last = await this._runDoneCheck(ctx.task, answer, ctx.jobId);
+          last = await this._runDoneCheck(ctx.task, seen(answer), ctx.jobId);
         }
       } catch (err) {
         if (err instanceof HaltedError) throw err;

@@ -22,6 +22,9 @@ import * as smol from 'smol-toml';
 import type { RoutineDefinition, RoutinePostTo, CostTier } from '../types.js';
 import type { ActionGrant } from '../security/action-grants.js';
 import { NOTIFY_ROUTINE_TOOLS } from '../security/tool-names.js';
+import { qualifyZoraToolName } from '../tools/zora-mcp-server.js';
+import { SHOW_CARD_TOOL_NAME } from '../tools/show-card-tool.js';
+import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { EventTriggerManager } from './event-triggers.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -39,6 +42,11 @@ export type RoutineTaskSubmitter = (options: {
   toolAllowlist?: string[];
   /** #233: grants from the routine definition (trusted config, not model input). */
   grants?: ActionGrant[];
+  /**
+   * #374: a routine that posts somewhere is offered show_card; the card it
+   * lays out is posted with the result.
+   */
+  onReplyCard?: (card: ReplyCard) => void;
 }) => Promise<string>;
 
 /**
@@ -46,7 +54,32 @@ export type RoutineTaskSubmitter = (options: {
  * Zora herself. Injected by the Orchestrator once channel adapters exist;
  * routines can fire before that, so it is looked up at run time.
  */
-export type RoutineDeliverer = (target: RoutinePostTo, text: string) => Promise<void>;
+export type RoutineDeliverer = (target: RoutinePostTo, text: string, card?: ReplyCard) => Promise<void>;
+
+/**
+ * #374: what a run that posts somewhere is told about delivery. The weekday
+ * repo update (2026-12-07 to 12-10) did its research, then believed it had to
+ * post the result itself: it wrapped every update in "here's the message,
+ * ready to paste", and on 12-10 spent its turns trying check_permissions,
+ * request_permissions, curl, the browser, subagents and skills to reach
+ * Slack, and posted a table of those refusals as "I could not post it".
+ * RoutineManager posts the final reply itself (below), so the run only has to
+ * write the update. Prepended by RoutineManager, never taken from model input.
+ */
+export function routineDeliveryNote(name: string, target: RoutinePostTo): string {
+  const where = target.channel === 'direct'
+    ? `a ${target.adapter} direct message`
+    : `${target.adapter} channel ${target.channel}`;
+  return [
+    `[Scheduled run of your routine "${name}". How delivery works:`,
+    `- Your final reply is posted automatically, as you, to ${where}, the moment you finish. That is the delivery: you do not post it yourself.`,
+    '- This run has no send tool, by design. Do not look for one, and do not try the shell, curl, the browser, subagents, skills or permission requests to reach the channel: they are refused, and the update is already going out.',
+    '- So write the finished update itself as your final reply. Not a note about it, not a draft "ready to paste", and no remarks about posting or delivery.',
+    `- For a structured report (sections, lists of PRs, status), lay it out with ${SHOW_CARD_TOOL_NAME} and keep the reply text to a line or two that introduces it.`,
+    '- If one of your own steps fails, say what in one line inside the update and carry on with the rest.]',
+    '',
+  ].join('\n');
+}
 
 /** #353: a Slack message holds ~40k chars; keep a failure note short. */
 const MAX_FAILURE_NOTE = 300;
@@ -362,12 +395,20 @@ export class RoutineManager {
   private async _submitAndDeliver(definition: RoutineDefinition): Promise<string> {
     const { routine, task } = definition;
     let result: string;
+    let card: ReplyCard | undefined;
+    const posts = Boolean(routine.post_to);
     try {
       result = await this._submitTask({
-        prompt: task.prompt,
+        // #374: a run that posts is told its reply is the post (see routineDeliveryNote).
+        prompt: routine.post_to ? routineDeliveryNote(routine.name, routine.post_to) + task.prompt : task.prompt,
         model: routine.model_preference,
         maxCostTier: routine.max_cost_tier,
-        toolAllowlist: routine.does === 'notify' ? [...NOTIFY_ROUTINE_TOOLS] : undefined,
+        // #374: show_card only lays out the reply RoutineManager is already
+        // posting to the routine's fixed target; it sends nothing itself.
+        toolAllowlist: routine.does === 'notify'
+          ? [...NOTIFY_ROUTINE_TOOLS, ...(posts ? [qualifyZoraToolName(SHOW_CARD_TOOL_NAME)] : [])]
+          : undefined,
+        ...(posts ? { onReplyCard: (c: ReplyCard) => { card = c; } } : {}),
         ...(routine.grants?.length
           ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, ...(g.branches ? { branches: [...g.branches] } : {}), ...(g.remotes ? { remotes: [...g.remotes] } : {}), ...(g.destinations ? { destinations: [...g.destinations] } : {}) })) }
           : {}),
@@ -379,20 +420,21 @@ export class RoutineManager {
       }
       throw err;
     }
-    if (routine.post_to && typeof result === 'string' && result.trim()) {
-      await this._post(routine.name, routine.post_to, result);
+    const text = typeof result === 'string' ? result : '';
+    if (routine.post_to && (text.trim() || card)) {
+      await this._post(routine.name, routine.post_to, text, card);
     }
     return result;
   }
 
-  private async _post(name: string, target: RoutinePostTo, text: string): Promise<void> {
+  private async _post(name: string, target: RoutinePostTo, text: string, card?: ReplyCard): Promise<void> {
     const deliver = this._deliver?.();
     if (!deliver) {
       log.warn({ routine: name, adapter: target.adapter }, 'Routine has post_to but no channel delivery is available (channels not running?) — result not posted');
       return;
     }
     try {
-      await deliver(target, text);
+      await (card ? deliver(target, text, card) : deliver(target, text));
     } catch (err) {
       log.warn({ routine: name, adapter: target.adapter, errName: err instanceof Error ? err.name : typeof err }, 'Routine result delivery failed');
     }
