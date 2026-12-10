@@ -20,7 +20,12 @@ import { parseReplyCard, replyCardJsonSchema, type ReplyCard } from '../channels
 
 export const SHOW_CARD_TOOL_NAME = 'show_card';
 
-export function createShowCardTool(onCard: (card: ReplyCard) => void): CustomToolDefinition {
+export function createShowCardTool(
+  onCard: (card: ReplyCard) => void,
+  /** #374: false where nobody can answer a button (a routine's scheduled post). */
+  opts: { allowButtons?: boolean } = {},
+): CustomToolDefinition {
+  const allowButtons = opts.allowButtons !== false;
   return {
     name: SHOW_CARD_TOOL_NAME,
     description:
@@ -37,6 +42,10 @@ export function createShowCardTool(onCard: (card: ReplyCard) => void): CustomToo
       if (!parsed.ok) {
         return `Card not shown. Fix these and call ${SHOW_CARD_TOOL_NAME} again, or answer in plain text:\n`
           + parsed.errors.map((e) => `- ${e}`).join('\n');
+      }
+      if (!allowButtons && parsed.card.blocks.some((b) => b.type === 'buttons')) {
+        return `Card not shown. Fix this and call ${SHOW_CARD_TOOL_NAME} again, or answer in plain text:\n`
+          + '- blocks: buttons are not available here (nobody can answer them); remove the buttons block';
       }
       onCard(parsed.card);
       return 'Card ready: it will appear with your reply. Now write a short reply that introduces it.';

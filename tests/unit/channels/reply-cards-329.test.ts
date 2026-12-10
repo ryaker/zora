@@ -138,6 +138,15 @@ describe('#329 show_card tool', () => {
     expect(out).toMatch(/Card not shown/);
     expect(onCard).not.toHaveBeenCalled();
   });
+
+  it('#374: refuses buttons where nobody can answer them, and keeps them elsewhere', async () => {
+    const withButtons = { blocks: [{ type: 'text', markdown: 'hi' }, { type: 'buttons', options: [{ label: 'Yes' }] }] };
+    const onCard = vi.fn();
+    expect(await createShowCardTool(onCard, { allowButtons: false }).handler(withButtons)).toMatch(/buttons are not available here/);
+    expect(onCard).not.toHaveBeenCalled();
+    expect(await createShowCardTool(onCard).handler(withButtons)).toMatch(/Card ready/);
+    expect(onCard).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('#329 reaching show_card from a channel', () => {

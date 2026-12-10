@@ -442,7 +442,9 @@ export class RoutineManager {
           : undefined,
         // #374: no buttons on a routine's card. A press comes back as a bare
         // message ("Yes"), and a routine post is not in the conversation
-        // history that would say what it answers.
+        // history that would say what it answers. show_card refuses them on a
+        // routine run (so the checked card is the posted one); this is the
+        // backstop.
         ...(posts ? { onReplyCard: (c: ReplyCard) => { card = withoutButtons(c); } } : {}),
         ...(routine.grants?.length
           ? { grants: routine.grants.map((g, i): ActionGrant => ({ id: `routine:${routine.name}:${g.action}:${i}`, action: g.action, ...(g.branches ? { branches: [...g.branches] } : {}), ...(g.remotes ? { remotes: [...g.remotes] } : {}), ...(g.destinations ? { destinations: [...g.destinations] } : {}) })) }

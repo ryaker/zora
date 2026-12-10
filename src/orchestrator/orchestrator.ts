@@ -273,6 +273,12 @@ export class Orchestrator {
   private readonly _pinnedJobs = new Set<string>();
   /** #357: jobs whose failures must not enter the retry queue (revisions, reruns). */
   private readonly _noRetryJobs = new Set<string>();
+  /**
+   * #374: per job, clears the card a task laid out. Called at failover, so a
+   * card from a provider attempt that failed never goes out with the answer
+   * of the provider that took over.
+   */
+  private readonly _cardResets = new Map<string, () => void>();
 
   // Memory tools
   private _validationPipeline!: ValidationPipeline;
@@ -1309,6 +1315,7 @@ export class Orchestrator {
     const onReplyCard = options.onReplyCard
       ? (card: ReplyCard) => { shownCard = card; }
       : undefined;
+    if (onReplyCard) this._cardResets.set(jobId, () => { shownCard = undefined; });
 
     // SEC-10: Create a scoped capability token for this job
     const capToken = createCapabilityToken(jobId, this._policy, (options.toolAllowlist?.length || options.grants?.length) ? { ...(options.toolAllowlist?.length ? { allowedTools: options.toolAllowlist } : {}), ...(options.grants?.length ? { grants: options.grants } : {}) } : undefined);
@@ -1452,7 +1459,7 @@ export class Orchestrator {
       // so it is added here rather than to the boot-time set.
       customTools: [
         ...customTools,
-        ...(onReplyCard ? [createShowCardTool(onReplyCard)] : []),
+        ...(onReplyCard ? [createShowCardTool(onReplyCard, { allowButtons: !options.routineRun })] : []),
         ...this._routineToolsFor(options, origin),
         ...this._githubToolFor(origin),
       ],
@@ -1550,6 +1557,7 @@ export class Orchestrator {
       this._hookBridges.delete(jobId);
       this._activeJobProviders.delete(jobId);
       this._pinnedJobs.delete(jobId);
+      this._cardResets.delete(jobId);
       this._noRetryJobs.delete(jobId);
     }
 
@@ -2685,6 +2693,7 @@ export class Orchestrator {
     patternDetector?: ErrorPatternDetector,
   ): Promise<string> {
     const capsuleSnapshot = this._intentCapsuleManager?.serializeActiveCapsule() ?? null;
+    this._cardResets.get(taskContext.jobId)?.();
     const result = await this._executeWithProvider(nextProvider, taskContext, onEvent, failoverDepth, injectionDepth, compressor, patternDetector);
     if (capsuleSnapshot && this._intentCapsuleManager && !this._intentCapsuleManager.getActiveCapsule()) {
       const restored = this._intentCapsuleManager.restoreCapsule(capsuleSnapshot);
