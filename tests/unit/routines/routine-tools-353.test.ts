@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import * as smol from 'smol-toml';
-import { RoutineManager, isValidPostTo, isValidTimeZone } from '../../../src/routines/routine-manager.js';
+import { RoutineManager, isValidPostTo, isValidTimeZone, routineDeliveryNote } from '../../../src/routines/routine-manager.js';
 import { createRoutineTools, scheduleProblem, MAX_ZORA_ROUTINES } from '../../../src/tools/routine-tools.js';
 import { NOTIFY_ROUTINE_TOOLS } from '../../../src/security/tool-names.js';
 import { isOwnerDefaultTool } from '../../../src/channels/owner-defaults.js';
@@ -150,11 +150,86 @@ describe('RoutineManager delivery and validation (#353)', () => {
 
   it('runs report-only and posts the result to post_to', async () => {
     const submit = vi.fn().mockResolvedValue('Morning update: all green.');
-    const deliver = vi.fn().mockResolvedValue(undefined);
+    const deliver = Object.assign(vi.fn().mockResolvedValue(undefined), { showsCards: () => true });
     const m = new RoutineManager(submit, base, 1000, () => deliver);
     await m.runRoutine(def());
-    expect(submit.mock.calls[0]![0].toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS]);
+    expect(submit.mock.calls[0]![0].toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS, 'mcp__zora-tools__show_card']);
     expect(deliver).toHaveBeenCalledWith(HERE, 'Morning update: all green.');
+  });
+
+  it('#374: a run that posts is told its reply is the post, and may lay it out as a card', async () => {
+    const submit = vi.fn().mockResolvedValue('Morning update: all green.');
+    const deliver = Object.assign(vi.fn().mockResolvedValue(undefined), { showsCards: (a: string) => a === 'slack' });
+    const m = new RoutineManager(submit, base, 1000, () => deliver);
+    await m.runRoutine(def());
+    const opts = submit.mock.calls[0]![0];
+    // The note travels apart from the prompt, so it never shapes the goal.
+    expect(opts.prompt).toBe('report');
+    expect(opts.deliveryNote).toBe(routineDeliveryNote('r', HERE, { reportOnly: true, cards: true }));
+    expect(opts.deliveryNote).toMatch(/posted automatically/);
+    expect(opts.deliveryNote).toMatch(/show_card/);
+    expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS, 'mcp__zora-tools__show_card']);
+    expect(typeof opts.onReplyCard).toBe('function');
+  });
+
+  it('#374: no card is offered when the target cannot show one', async () => {
+    const submit = vi.fn().mockResolvedValue('ok');
+    const deliver = Object.assign(vi.fn().mockResolvedValue(undefined), { showsCards: () => false });
+    const m = new RoutineManager(submit, base, 1000, () => deliver);
+    await m.runRoutine(def());
+    const opts = submit.mock.calls[0]![0];
+    expect(opts.deliveryNote).toMatch(/posted automatically/);
+    expect(opts.deliveryNote).not.toMatch(/show_card/);
+    expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS]);
+    expect(opts.onReplyCard).toBeUndefined();
+  });
+
+  it('#374: a routine that acts is not told its tools are refused', () => {
+    const note = routineDeliveryNote('r', HERE, { reportOnly: false, cards: false });
+    expect(note).toMatch(/posted automatically/);
+    expect(note).not.toMatch(/refused|no send tool/);
+  });
+
+  it('#374: a card laid out by the run is posted with the result', async () => {
+    const card = { title: 'Update', blocks: [{ type: 'text', markdown: '**green**' }] };
+    const submit = vi.fn().mockImplementation(async (opts: { onReplyCard?: (c: unknown) => void }) => {
+      opts.onReplyCard?.(card);
+      return 'Here is today.';
+    });
+    const deliver = Object.assign(vi.fn().mockResolvedValue(undefined), { showsCards: () => true });
+    const m = new RoutineManager(submit, base, 1000, () => deliver);
+    await m.runRoutine(def());
+    expect(deliver).toHaveBeenCalledWith(HERE, 'Here is today.', card);
+  });
+
+  it('#374: buttons are dropped from a routine card; a card of only buttons is dropped', async () => {
+    const mixed = { blocks: [{ type: 'text', markdown: 'hi' }, { type: 'buttons', options: [{ label: 'Yes' }] }] };
+    const onlyButtons = { blocks: [{ type: 'buttons', options: [{ label: 'Yes' }] }] };
+    const deliver = Object.assign(vi.fn().mockResolvedValue(undefined), { showsCards: () => true });
+    for (const c of [mixed, onlyButtons]) {
+      const submit = vi.fn().mockImplementation(async (opts: { onReplyCard?: (x: unknown) => void }) => { opts.onReplyCard?.(c); return 'text'; });
+      await new RoutineManager(submit, base, 1000, () => deliver).runRoutine(def());
+    }
+    expect(deliver.mock.calls[0]).toEqual([HERE, 'text', { blocks: [{ type: 'text', markdown: 'hi' }] }]);
+    expect(deliver.mock.calls[1]).toEqual([HERE, 'text']);
+  });
+
+  it('#374: with nothing to deliver, the run is not promised delivery', async () => {
+    const submit = vi.fn().mockResolvedValue('ok');
+    await new RoutineManager(submit, base, 1000, () => undefined).runRoutine(def());
+    expect(submit.mock.calls[0]![0].prompt).toBe('report');
+    expect(submit.mock.calls[0]![0].deliveryNote).toBeUndefined();
+  });
+
+  it('#374: a routine without post_to keeps its prompt and gets no show_card', async () => {
+    const submit = vi.fn().mockResolvedValue('ok');
+    const m = new RoutineManager(submit, base, 1000, () => Object.assign(vi.fn(), { showsCards: () => true }));
+    await m.runRoutine({ routine: { name: 'q', schedule: '0 8 * * *', does: 'notify' }, task: { prompt: 'report' } } as RoutineDefinition);
+    const opts = submit.mock.calls[0]![0];
+    expect(opts.prompt).toBe('report');
+    expect(opts.deliveryNote).toBeUndefined();
+    expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS]);
+    expect(opts.onReplyCard).toBeUndefined();
   });
 
   it('posts a short failure note when a run throws, and still throws', async () => {

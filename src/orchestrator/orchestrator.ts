@@ -82,6 +82,7 @@ import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
 import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
+import { cardToText } from '../channels/cards/render-text.js';
 import { BrowserSession, resolveBrowserConfig, policyDomainsToHosts } from '../tools/browser/browser-session.js';
 import { createBrowserTools } from '../tools/browser/browser-tools.js';
 import { ValidationPipeline } from '../memory/validation-pipeline.js';
@@ -117,6 +118,9 @@ import type { SettingsNotInEffectNotice } from '../providers/claude-provider.js'
 import { ClaudeProvider } from '../providers/claude-provider.js';
 import { buildRuntimeFacts, reportedModel, withRuntimeFacts, zoraBuild } from './runtime-facts.js';
 
+
+/** #374: appended to a tool-allowlist denial on a scoped job (notify routines). */
+export const FIXED_TOOLSET_NOTE = 'This task was given a fixed set of tools; other tools or routes to the same end are refused too, so carry on with the tools you have.';
 const log = createLogger('orchestrator');
 
 /**
@@ -197,6 +201,12 @@ export interface SubmitTaskOptions {
   /** #353: set by RoutineManager's submitter: a routine run is not offered routine tools. */
   routineRun?: boolean;
   /**
+   * #374: how a routine run's reply is delivered, put in front of the task
+   * the model sees. Set only by RoutineManager's submitter; kept out of the
+   * goal (intent capsule, routing, skills, IMPOSSIBLE list).
+   */
+  deliveryNote?: string;
+  /**
    * #357: false skips the check before "done" for this task. Set by internal
    * submitters that run their own check (IMPOSSIBLE list reruns).
    */
@@ -263,6 +273,12 @@ export class Orchestrator {
   private readonly _pinnedJobs = new Set<string>();
   /** #357: jobs whose failures must not enter the retry queue (revisions, reruns). */
   private readonly _noRetryJobs = new Set<string>();
+  /**
+   * #374: per job, clears the card a task laid out. Called at failover, so a
+   * card from a provider attempt that failed never goes out with the answer
+   * of the provider that took over.
+   */
+  private readonly _cardResets = new Map<string, () => void>();
 
   // Memory tools
   private _validationPipeline!: ValidationPipeline;
@@ -842,6 +858,9 @@ export class Orchestrator {
           toolAllowlist: opts.toolAllowlist,
           grants: opts.grants,
           routineRun: true,
+          ...(opts.deliveryNote ? { deliveryNote: opts.deliveryNote } : {}),
+          // #374: a routine that posts can lay its result out as a card.
+          ...(opts.onReplyCard ? { onReplyCard: opts.onReplyCard } : {}),
         }),
         this._baseDir,
         undefined,
@@ -1288,6 +1307,15 @@ export class Orchestrator {
     // not a subagent. The caller gets a plain error it can show the sender.
     if (this._haltSwitch?.isHalted()) throw new HaltedError();
     const jobId = options.jobId ?? `job_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    // #374: the card this task laid out, so the check before done reads the
+    // whole answer: with a card, the reply text is only a line introducing it.
+    // The caller gets the card once the answer is final (below), so a
+    // revision that drops or replaces the card can't leave a stale one behind.
+    let shownCard: ReplyCard | undefined;
+    const onReplyCard = options.onReplyCard
+      ? (card: ReplyCard) => { shownCard = card; }
+      : undefined;
+    if (onReplyCard) this._cardResets.set(jobId, () => { shownCard = undefined; });
 
     // SEC-10: Create a scoped capability token for this job
     const capToken = createCapabilityToken(jobId, this._policy, (options.toolAllowlist?.length || options.grants?.length) ? { ...(options.toolAllowlist?.length ? { allowedTools: options.toolAllowlist } : {}), ...(options.grants?.length ? { grants: options.grants } : {}) } : undefined);
@@ -1360,10 +1388,17 @@ export class Orchestrator {
       log.warn({ jobId }, 'Prompt injection pattern detected in user input — sanitized');
     }
 
+    // #374: a routine's delivery note is about how this run is delivered, not
+    // what it is for. It comes in its own internal field (never from prompt
+    // text a sender could imitate), reaches only the model's task, and its
+    // words ("curl", "post", "send") never widen the goal that drift
+    // detection, routing, skill synthesis and the IMPOSSIBLE list read.
+    const goalPrompt = sanitizedPrompt;
+
     // ASI01: Create signed intent capsule for goal drift detection
     if (this._intentCapsuleManager) {
-      const inferredCategories = this._intentCapsuleManager.inferCategories(sanitizedPrompt);
-      this._intentCapsuleManager.createCapsule(sanitizedPrompt, {
+      const inferredCategories = this._intentCapsuleManager.inferCategories(goalPrompt);
+      this._intentCapsuleManager.createCapsule(goalPrompt, {
         // Only set allowedActionCategories when constraints were actually inferred.
         // Passing an empty array would block all actions; undefined means no restriction.
         allowedActionCategories: inferredCategories.length > 0 ? inferredCategories : undefined,
@@ -1374,7 +1409,7 @@ export class Orchestrator {
     }
 
     // Classify task for routing
-    const classification = this._router.classifyTask(sanitizedPrompt);
+    const classification = this._router.classifyTask(goalPrompt);
 
     // Custom tools (permissions + memory tools + recall_context).
     // PERF-06: built once at boot — nothing in the definitions is per-task. The
@@ -1406,7 +1441,7 @@ export class Orchestrator {
     // Build task context
     const taskContext: TaskContext = {
       jobId,
-      task: sanitizedPrompt,
+      task: options.deliveryNote ? options.deliveryNote + sanitizedPrompt : sanitizedPrompt,
       requiredCapabilities: [],
       complexity: classification.complexity,
       resourceType: classification.resourceType,
@@ -1424,7 +1459,7 @@ export class Orchestrator {
       // so it is added here rather than to the boot-time set.
       customTools: [
         ...customTools,
-        ...(options.onReplyCard ? [createShowCardTool(options.onReplyCard)] : []),
+        ...(onReplyCard ? [createShowCardTool(onReplyCard, { allowButtons: !options.routineRun })] : []),
         ...this._routineToolsFor(options, origin),
         ...this._githubToolFor(origin),
       ],
@@ -1510,20 +1545,26 @@ export class Orchestrator {
       // #357: check the answer against the ask before it is reported done.
       // Inside the try: a revision turn still needs this job's token and hooks.
       if (options.doneCheck !== false && !options.images?.length) {
-        execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor);
+        execResult = await this._checkBeforeDone(hookedContext, execResult, _skillOnEvent, compressor, {
+          get: () => shownCard,
+          set: (card) => { shownCard = card; },
+        }, goalPrompt);
       }
+      // #374: hand over the final answer's card (see onReplyCard above).
+      if (shownCard && options.onReplyCard) options.onReplyCard(shownCard);
     } finally {
       this._activeTokens.delete(jobId);
       this._hookBridges.delete(jobId);
       this._activeJobProviders.delete(jobId);
       this._pinnedJobs.delete(jobId);
+      this._cardResets.delete(jobId);
       this._noRetryJobs.delete(jobId);
     }
 
     // Post-session: await skill synthesis so CLI mode doesn't exit before confirmation/write
     try {
       await this._skillSynthesizer.maybeGenerateSkill({
-        taskDescription: sanitizedPrompt,
+        taskDescription: goalPrompt,
         toolCalls: _skillToolCalls,
         turns: _skillTurns,
       });
@@ -2652,6 +2693,7 @@ export class Orchestrator {
     patternDetector?: ErrorPatternDetector,
   ): Promise<string> {
     const capsuleSnapshot = this._intentCapsuleManager?.serializeActiveCapsule() ?? null;
+    this._cardResets.get(taskContext.jobId)?.();
     const result = await this._executeWithProvider(nextProvider, taskContext, onEvent, failoverDepth, injectionDepth, compressor, patternDetector);
     if (capsuleSnapshot && this._intentCapsuleManager && !this._intentCapsuleManager.getActiveCapsule()) {
       const restored = this._intentCapsuleManager.restoreCapsule(capsuleSnapshot);
@@ -2916,7 +2958,15 @@ export class Orchestrator {
         // from any ordinary task that runs past 30 minutes.
         if (token.allowedTools.length > 0) {
           const toolResult = enforceCapability(token, { type: 'tool', target: tool });
-          if (!toolResult.allowed) return { behavior: 'deny' as const, message: toolResult.reason ?? 'Tool denied by capability token' };
+          // #374: say the set is fixed, so the model stops instead of trying every
+          // other route to the same end (a routine run on 2026-12-10 tried curl,
+          // the browser, subagents and skills after one refusal). Text only: the
+          // decision is the token's.
+          if (!toolResult.allowed) {
+            const reason = toolResult.reason ?? 'Tool denied by capability token';
+            // Only for "not in the allowlist": an expired token denies everything.
+            return { behavior: 'deny' as const, message: /not in token's allowed tools/.test(reason) ? `${reason}. ${FIXED_TOOLSET_NOTE}` : reason };
+          }
         }
         const pathArg = input['path'] as string | undefined;
         if (pathArg) {
@@ -3234,13 +3284,21 @@ export class Orchestrator {
     result: string,
     onEvent: (event: AgentEvent) => void,
     compressor: ContextCompressor | null,
+    card: { get: () => ReplyCard | undefined; set: (card: ReplyCard | undefined) => void } = { get: () => undefined, set: () => {} },
+    /** #374: the task as the IMPOSSIBLE list records it (no delivery note). */
+    recordTask: string = ctx.task,
   ): Promise<string> {
     const cfg = this._config.done_check ?? {};
+    // #374: what the person will see is the reply plus any card it carries.
+    const seen = (reply: string): string => {
+      const shown = card.get();
+      return shown ? [reply, cardToText(shown)].filter(Boolean).join('\n\n') : reply;
+    };
     if (cfg.enabled === false || !this._primaryProviderConfig()) return result;
     // A subagent's answer goes back to the task that called it, which is checked.
     if (ctx.origin === DELEGATED_ORIGIN) return result;
 
-    const first = await this._runDoneCheck(ctx.task, result, ctx.jobId);
+    const first = await this._runDoneCheck(ctx.task, seen(result), ctx.jobId);
     if (first.verdict !== 'fail') {
       log.debug({ jobId: ctx.jobId, verdict: first.verdict, checker: first.checker }, 'Check before done');
       return result;
@@ -3249,11 +3307,13 @@ export class Orchestrator {
 
     let answer = result;
     let last: DoneCheckResult = first;
+    const firstCard = card.get();
     if (cfg.revise !== false && !this._haltSwitch?.isHalted()) {
       try {
         const revCtx: TaskContext = {
           ...ctx,
-          task: buildRevisionPrompt(ctx.task, result, first.reason ?? 'the answer does not do what was asked'),
+          // #374: the reviser sees the whole first answer, card included.
+          task: buildRevisionPrompt(ctx.task, seen(result), first.reason ?? 'the answer does not do what was asked'),
           history: this._transformContext(ctx.history, 1),
         };
         const provider = await this._router.selectProvider(revCtx);
@@ -3268,13 +3328,20 @@ export class Orchestrator {
         // A revision that fails is over: it must not resurface later from the
         // retry queue, where its answer would reach nobody. Cleared in submitTask.
         this._noRetryJobs.add(ctx.jobId);
+        // #374: the revised answer carries only the card it lays out itself.
+        card.set(undefined);
         // MAX_INJECTION_LOOPS: an onTaskEnd hook may not chain a follow-up off the revision.
         const revised = await this._executeWithProvider(provider, revCtx, onEvent, 0, Orchestrator.MAX_INJECTION_LOOPS, compressor);
-        if (revised.trim()) {
+        // #374: a revision may answer with a card and no text.
+        if (revised.trim() || card.get()) {
           answer = revised;
-          last = await this._runDoneCheck(ctx.task, answer, ctx.jobId);
+          last = await this._runDoneCheck(ctx.task, seen(answer), ctx.jobId);
+        } else {
+          card.set(firstCard);
         }
       } catch (err) {
+        // The first answer goes out, with its own card.
+        card.set(firstCard);
         if (err instanceof HaltedError) throw err;
         log.warn({ jobId: ctx.jobId, err: err instanceof Error ? err.message : String(err) }, 'Revision after a failed check did not finish; sending the first answer');
       }
@@ -3283,7 +3350,9 @@ export class Orchestrator {
 
     const reason = last.reason ?? first.reason ?? 'the answer does not do what was asked';
     await this._getImpossibleList().record({
-      task: ctx.task,
+      // #374: a routine's delivery note is about that run, not the task: a
+      // read-only rerun posts nothing, and the note names the channel.
+      task: recordTask,
       origin: ctx.origin?.label ?? 'unknown',
       model: this.primaryModelLabel() ?? 'unknown',
       reason,

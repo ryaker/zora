@@ -48,6 +48,9 @@ import { runSecurityAuditSilent } from './security-commands.js';
 import { resolveDashboardToken } from "../config/dashboard-token.js";
 import { TelegramGateway, type TelegramConfig } from '../steering/telegram-gateway.js';
 import { sharedExternalMcpHub } from '../tools/external-mcp-hub.js';
+import { cardToText } from '../channels/cards/render-text.js';
+import type { ReplyCard } from '../channels/cards/card-schema.js';
+import type { RoutinePostTo } from '../types.js';
 
 // Allow claude CLI to run as a subprocess even when launched from a Claude Code session.
 // Claude Code sets CLAUDECODE to prevent nesting, but the Zora daemon legitimately
@@ -468,12 +471,26 @@ async function main() {
       ownerNotifier = new OwnerNotifier(approvers, () => channelManager!.getAdapters());
       // #353: routines with post_to deliver here, as Zora herself. The target
       // is fixed in the routine file, so there is no send to approve.
-      orchestrator.setRoutineDeliverer(async (target, text) => {
+      orchestrator.setRoutineDeliverer(Object.assign(async (target: RoutinePostTo, text: string, card?: ReplyCard) => {
         const adapter = channelManager!.getAdapter(target.adapter);
         if (!adapter) throw new Error(`no ${target.adapter} adapter is running`);
         const to = { type: target.adapter, phoneNumber: target.user ?? '', isLinkedDevice: false };
-        await adapter.send(to, target.channel, text);
-      });
+        // #374: a run that laid its result out as a card posts it as one
+        // (Block Kit on Slack), as channel replies do. A card the platform
+        // refuses, or an adapter without cards, still gets the text.
+        if (card && adapter.sendCard) {
+          try {
+            await adapter.sendCard(to, target.channel, text, card);
+            return;
+          } catch (err) {
+            log.warn({ err, adapter: target.adapter }, 'Routine card post failed; sending as text');
+          }
+        }
+        await adapter.send(to, target.channel, card ? [text, cardToText(card)].filter(Boolean).join('\n\n') : text);
+      }, {
+        // #374: a routine is offered show_card only when its target can show one.
+        showsCards: (name: string) => Boolean(channelManager!.getAdapter(name)?.sendCard),
+      }));
       if (approvalQueue.isEnabled()) {
         approvalBridge = new ChannelApprovalBridge(approvalQueue, approvers, () => channelManager!.getAdapters());
         channelManager.setApprovalBridge(approvalBridge);
