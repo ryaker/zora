@@ -163,6 +163,8 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
       if (bad) return { error: bad };
       if (timezone !== undefined && !isValidTimeZone(timezone)) return { error: `unknown time zone "${timezone}"; use an IANA name such as "America/Los_Angeles"` };
       if (!prompt) return { error: 'prompt must say what to do on each run' };
+      // #377: reject a non-boolean rather than quietly saving a routine without Gmail.
+      if (input['read_gmail'] !== undefined && typeof input['read_gmail'] !== 'boolean') return { error: 'read_gmail must be true or false' };
       const days = input['expires_in_days'] === undefined ? DEFAULT_ROUTINE_LIFETIME_DAYS : input['expires_in_days'];
       if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_ROUTINE_LIFETIME_DAYS) {
         return { error: `expires_in_days must be a whole number from 1 to ${MAX_ROUTINE_LIFETIME_DAYS}` };

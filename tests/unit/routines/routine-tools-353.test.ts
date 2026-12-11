@@ -75,7 +75,10 @@ describe('routine tools (#353)', () => {
   it('#377: read_gmail is written only when the call asks for it', async () => {
     const tools = createRoutineTools({ manager, replyTarget: HERE });
     await tool(tools, 'create_routine').handler({ name: 'inbox', schedule: '0 8 * * *', prompt: 'x', read_gmail: true });
-    await tool(tools, 'create_routine').handler({ name: 'plain', schedule: '0 8 * * *', prompt: 'x', read_gmail: 'yes' });
+    await tool(tools, 'create_routine').handler({ name: 'plain', schedule: '0 8 * * *', prompt: 'x', read_gmail: false });
+    const bad = await tool(tools, 'create_routine').handler({ name: 'odd', schedule: '0 8 * * *', prompt: 'x', read_gmail: 'yes' }) as Record<string, unknown>;
+    expect(bad['error']).toMatch(/read_gmail/);
+    await expect(fs.access(path.join(base, 'routines', 'odd.toml'))).rejects.toThrow();
     const read = async (n: string) => (smol.parse(await fs.readFile(path.join(base, 'routines', `${n}.toml`), 'utf8')) as { routine: Record<string, unknown> }).routine;
     expect((await read('inbox'))['reads_gmail']).toBe(true);
     expect((await read('plain'))['reads_gmail']).toBeUndefined();
