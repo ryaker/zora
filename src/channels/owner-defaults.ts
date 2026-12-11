@@ -46,6 +46,8 @@ const ZORA_TOOLS = [
   // #353: GET-only GitHub reads with the owner's own login. Only built for
   // the owner's tasks (Orchestrator._githubToolFor), so trusted_user never has it.
   'github_api',
+  // TypeSafe (Jev) judgments; built only for the owner's tasks (Orchestrator._typesafeToolFor).
+  'typesafe_judge',
 ];
 
 export const OWNER_DEFAULT_TOOLS: readonly string[] = [

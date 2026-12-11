@@ -63,6 +63,10 @@ const NOT_REGISTERED: { fn: string; rationale: string }[] = [
     fn: 'createGithubTool',
     rationale: '#353: added per task in submitTask(), only for the owner\'s tasks and his routines\' runs, because it reads private repos with his login. Registering it at boot would offer it to teammates and delegated tasks.',
   },
+  {
+    fn: 'createTypesafeTool',
+    rationale: 'Added per task in submitTask() via _typesafeToolFor, only for the owner\'s tasks: the state leaves the machine for a third party (TypeSafe) and the API is metered. Registering it at boot would offer it to teammates and delegated tasks.',
+  },
 ];
 
 function walk(dir: string, out: string[] = []): string[] {

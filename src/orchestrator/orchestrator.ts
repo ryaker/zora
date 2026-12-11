@@ -80,6 +80,7 @@ import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { createShowCardTool } from '../tools/show-card-tool.js';
 import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
+import { createTypesafeTool } from '../tools/typesafe-tool.js';
 import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { cardToText } from '../channels/cards/render-text.js';
@@ -260,6 +261,7 @@ export class Orchestrator {
   private _routineManager: RoutineManager | null = null;
   /** #353: posts routine results to a channel; set by the daemon once channels are up. */
   private _routineDeliverer: RoutineDeliverer | undefined;
+  private _typesafeTool: CustomToolDefinition | undefined;
   /** #353: one instance, so the token lookup is cached across tasks. */
   private _githubTool: CustomToolDefinition | undefined;
   /** #357: the consult_advisor tool, also used to confirm a failed check before "done". */
@@ -1462,6 +1464,7 @@ export class Orchestrator {
         ...(onReplyCard ? [createShowCardTool(onReplyCard, { allowButtons: !options.routineRun })] : []),
         ...this._routineToolsFor(options, origin),
         ...this._githubToolFor(origin),
+        ...this._typesafeToolFor(origin),
       ],
       // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
       // parsed and then dropped: no provider ever received them.
@@ -1670,6 +1673,13 @@ export class Orchestrator {
     if (!origin.ownerInstructed) return [];
     this._githubTool ??= createGithubTool();
     return [this._githubTool];
+  }
+
+  /** TypeSafe (Jev) typed judgments via the OneCLI gateway; owner tasks only (state leaves the machine, API is metered). */
+  private _typesafeToolFor(origin: TaskOrigin): CustomToolDefinition[] {
+    if (!origin.ownerInstructed) return [];
+    this._typesafeTool ??= createTypesafeTool({ network: this._policy.network });
+    return [this._typesafeTool];
   }
 
   /**

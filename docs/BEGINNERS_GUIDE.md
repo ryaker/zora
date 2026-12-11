@@ -358,7 +358,12 @@ channel = "C0123456789"   # or channel = "direct" with user = "U…" for a DM
 
 Zora reads GitHub with your own login, so a routine like a morning repo update can cover private repos. Nothing new to create: she uses `GITHUB_TOKEN` or `GH_TOKEN` if the daemon has one, otherwise the GitHub CLI's stored login (`gh auth token`). If neither exists, run `gh auth login` once on the machine Zora runs on.
 
+
 The tool only makes GET requests to `api.github.com`, on a fixed set of read paths (`/repos/...`, `/search/issues`, `/search/commits`, `/user`, `/user/repos`, `/orgs/ORG/repos`, `/notifications`). It cannot push, merge, comment or change anything. The token is sent to GitHub only and never shown to the model. It is offered to your own tasks and your routines' runs (report-only routines included), never to teammates or delegated tasks. What it returns is marked as untrusted data, since PR text and CI logs are written by whoever opened them.
+
+#### Typed judgments from TypeSafe (Jev): `typesafe_judge`
+
+Zora can ask TypeSafe's Jev model Choice, Score and Noul questions about some text and get probabilities back (docs.typesafe.ai). No key lives in Zora: the key is stored in the OneCLI gateway as "TypeSafe (Jev)" (host `*.typesafe.ai`) and the gateway adds the `Authorization` header. The tool sends its request through the gateway itself, using `HTTPS_PROXY` (and the gateway's CA via `NODE_EXTRA_CA_CERTS`), so it works on Node 20; with no `HTTPS_PROXY` it refuses rather than call direct. It checks `policy.toml` `[network]` first: a deny-all policy (`denied_domains = ["*"]`) stops it unless `api.typesafe.ai` is in `allowed_domains`. Owner tasks only, because the text you give it is sent to TypeSafe. Box/image questions are not offered. To add TypeSafe's own skill, install it into Zora's skills directory with `install_skill` (source: typesafe-ai/skills). A live check: `ZORA_TYPESAFE_LIVE=1 npx vitest run tests/unit/tools/typesafe-tool.test.ts`.
 
 #### Pre-approving pushes: `[[routine.grants]]`
 
