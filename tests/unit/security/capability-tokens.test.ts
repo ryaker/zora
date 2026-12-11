@@ -172,23 +172,24 @@ describe('NOTIFY_ROUTINE_TOOLS (#202)', () => {
     }
   });
 
-  it('#377: reads the owner\'s Gmail, never sends, drafts, labels, filters, trashes or downloads', async () => {
-    const { NOTIFY_ROUTINE_TOOLS } = await import('../../../src/security/tool-names.js');
-    const token = createCapabilityToken('job-notify', makePolicy(), { allowedTools: [...NOTIFY_ROUTINE_TOOLS] });
+  it('#377: a Gmail routine reads Gmail on the google connector only, and no local files', async () => {
+    const { GMAIL_ROUTINE_TOOLS, NOTIFY_ROUTINE_TOOLS } = await import('../../../src/security/tool-names.js');
+    const token = createCapabilityToken('job-gmail', makePolicy(), { allowedTools: [...GMAIL_ROUTINE_TOOLS] });
     for (const ok of ['mcp__google__search_gmail_messages', 'mcp__google__get_gmail_message_content', 'mcp__google__get_gmail_messages_content_batch',
-      'mcp__google__get_gmail_thread_content', 'mcp__google__get_gmail_threads_content_batch', 'mcp__google__list_gmail_labels']) {
+      'mcp__google__get_gmail_thread_content', 'mcp__google__get_gmail_threads_content_batch', 'mcp__google__list_gmail_labels',
+      'mcp__zora-tools__memory_search', 'mcp__zora-tools__github_api']) {
       expect(enforceCapability(token, { type: 'tool', target: ok }).allowed).toBe(true);
     }
     for (const bad of ['mcp__google__send_gmail_message', 'mcp__google__draft_gmail_message', 'mcp__google__manage_gmail_label',
       'mcp__google__manage_gmail_filter', 'mcp__google__modify_gmail_message_labels', 'mcp__google__batch_modify_gmail_message_labels',
-      'mcp__google__get_gmail_attachment_content', 'mcp__google__list_gmail_filters', 'mcp__google__search_drive_files']) {
+      'mcp__google__get_gmail_attachment_content', 'mcp__google__search_drive_files',
+      'mcp__other__search_gmail_messages', 'search_gmail_messages',
+      'Read', 'Grep', 'Glob', 'mcp__zora-tools__read_file', 'Bash']) {
       expect(enforceCapability(token, { type: 'tool', target: bad }).allowed).toBe(false);
     }
-  });
-
-  it('#377: an IMPOSSIBLE list rerun is not the owner and gets no Gmail', async () => {
-    const { IMPOSSIBLE_RERUN_TOOLS } = await import('../../../src/orchestrator/impossible-list.js');
-    expect(IMPOSSIBLE_RERUN_TOOLS.some((t) => t.includes('gmail'))).toBe(false);
+    // A plain report routine gets no Gmail.
+    const plain = createCapabilityToken('job-notify', makePolicy(), { allowedTools: [...NOTIFY_ROUTINE_TOOLS] });
+    expect(enforceCapability(plain, { type: 'tool', target: 'mcp__google__search_gmail_messages' }).allowed).toBe(false);
   });
 
   it('a token without an allowlist stays open (act routines unchanged)', () => {

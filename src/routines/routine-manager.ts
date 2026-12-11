@@ -21,7 +21,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import * as smol from 'smol-toml';
 import type { RoutineDefinition, RoutinePostTo, CostTier } from '../types.js';
 import type { ActionGrant } from '../security/action-grants.js';
-import { NOTIFY_ROUTINE_TOOLS } from '../security/tool-names.js';
+import { NOTIFY_ROUTINE_TOOLS, GMAIL_ROUTINE_TOOLS } from '../security/tool-names.js';
 import { qualifyZoraToolName } from '../tools/zora-mcp-server.js';
 import { SHOW_CARD_TOOL_NAME } from '../tools/show-card-tool.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
@@ -437,8 +437,9 @@ export class RoutineManager {
         maxCostTier: routine.max_cost_tier,
         // #374: show_card only lays out the reply RoutineManager is already
         // posting to the routine's fixed target; it sends nothing itself.
+        // #377: reads_gmail swaps local file reads for Gmail reads.
         toolAllowlist: reportOnly
-          ? [...NOTIFY_ROUTINE_TOOLS, ...(posts ? [qualifyZoraToolName(SHOW_CARD_TOOL_NAME)] : [])]
+          ? [...(routine.reads_gmail === true ? GMAIL_ROUTINE_TOOLS : NOTIFY_ROUTINE_TOOLS), ...(posts ? [qualifyZoraToolName(SHOW_CARD_TOOL_NAME)] : [])]
           : undefined,
         // #374: no buttons on a routine's card. A press comes back as a bare
         // message ("Yes"), and a routine post is not in the conversation
@@ -686,6 +687,10 @@ export class RoutineManager {
     // stop must not run forever because its date had a typo.
     if (r['expires'] !== undefined && parseExpires(r['expires']) === null) {
       log.error({ routine: r['name'] }, 'Invalid expires (need "YYYY-MM-DD" or an ISO date-time) — rejecting');
+      return false;
+    }
+    if (r['reads_gmail'] !== undefined && typeof r['reads_gmail'] !== 'boolean') {
+      log.error({ routine: r['name'] }, 'Invalid reads_gmail (need true or false) — rejecting');
       return false;
     }
     if (r['created_by'] !== undefined && r['created_by'] !== 'zora') {

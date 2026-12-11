@@ -143,6 +143,10 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         timezone: { type: 'string', description: 'IANA time zone for the schedule, e.g. "America/Los_Angeles".' },
         prompt: { type: 'string', description: 'What to do on each run, written as instructions to yourself. Its final answer is posted.' },
         expires_in_days: { type: 'number', description: `Days until the routine stops by itself. Default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}.` },
+        read_gmail: {
+          type: 'boolean',
+          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft, label or trash) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
+        },
       },
       required: ['name', 'schedule', 'prompt'],
     },
@@ -185,6 +189,8 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         expires,
         ...(timezone ? { timezone } : {}),
         ...(replyTarget ? { post_to: { ...replyTarget } } : {}),
+        // #377: opt-in, from the owner's own task (these tools exist only there).
+        ...(input['read_gmail'] === true ? { reads_gmail: true } : {}),
       };
       const text = [
         `# Created by Zora with ${CREATE_ROUTINE_TOOL_NAME} on ${new Date().toISOString()} (#353).`,

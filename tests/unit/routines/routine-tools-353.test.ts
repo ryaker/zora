@@ -9,7 +9,7 @@ import os from 'node:os';
 import * as smol from 'smol-toml';
 import { RoutineManager, isValidPostTo, isValidTimeZone, routineDeliveryNote } from '../../../src/routines/routine-manager.js';
 import { createRoutineTools, scheduleProblem, MAX_ZORA_ROUTINES } from '../../../src/tools/routine-tools.js';
-import { NOTIFY_ROUTINE_TOOLS } from '../../../src/security/tool-names.js';
+import { NOTIFY_ROUTINE_TOOLS, GMAIL_ROUTINE_TOOLS } from '../../../src/security/tool-names.js';
 import { isOwnerDefaultTool } from '../../../src/channels/owner-defaults.js';
 import { qualifyZoraToolName } from '../../../src/tools/zora-mcp-server.js';
 import type { RoutineDefinition, RoutinePostTo } from '../../../src/types.js';
@@ -70,6 +70,15 @@ describe('routine tools (#353)', () => {
     } as Record<string, unknown>);
     const raw = smol.parse(await fs.readFile(path.join(base, 'routines', 'r1.toml'), 'utf8')) as { routine: Record<string, unknown> };
     expect(raw.routine['post_to']).toEqual(HERE);
+  });
+
+  it('#377: read_gmail is written only when the call asks for it', async () => {
+    const tools = createRoutineTools({ manager, replyTarget: HERE });
+    await tool(tools, 'create_routine').handler({ name: 'inbox', schedule: '0 8 * * *', prompt: 'x', read_gmail: true });
+    await tool(tools, 'create_routine').handler({ name: 'plain', schedule: '0 8 * * *', prompt: 'x', read_gmail: 'yes' });
+    const read = async (n: string) => (smol.parse(await fs.readFile(path.join(base, 'routines', `${n}.toml`), 'utf8')) as { routine: Record<string, unknown> }).routine;
+    expect((await read('inbox'))['reads_gmail']).toBe(true);
+    expect((await read('plain'))['reads_gmail']).toBeUndefined();
   });
 
   it('refuses frequent, malformed or unbounded schedules', async () => {
@@ -230,6 +239,19 @@ describe('RoutineManager delivery and validation (#353)', () => {
     expect(opts.deliveryNote).toBeUndefined();
     expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS]);
     expect(opts.onReplyCard).toBeUndefined();
+  });
+
+  it('#377: reads_gmail swaps the file reads for Gmail reads; a bad value rejects the routine', async () => {
+    const submit = vi.fn().mockResolvedValue('ok');
+    await new RoutineManager(submit, base, 1000, () => undefined).runRoutine(def({ reads_gmail: true }));
+    expect(submit.mock.calls[0]![0].toolAllowlist).toEqual([...GMAIL_ROUTINE_TOOLS]);
+    const dir = path.join(base, 'routines');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'g.toml'), smol.stringify({ routine: { name: 'g', schedule: '0 8 * * *', does: 'notify', reads_gmail: 'yes' }, task: { prompt: 'x' } }));
+    const m = new RoutineManager(vi.fn(), base);
+    await m.init();
+    expect(m.isLoaded('g')).toBe(false);
+    m.stopAll();
   });
 
   it('posts a short failure note when a run throws, and still throws', async () => {

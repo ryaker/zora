@@ -873,6 +873,13 @@ export interface RoutineConfig {
    */
   does?: RoutineDoes;
   /**
+   * #377: a report routine may read the owner's Gmail (read-only tools, and
+   * no local file reads in the same run; see GMAIL_ROUTINE_TOOLS). Set only
+   * when the owner asked for a job about their mail. Ignored unless
+   * does = "notify".
+   */
+  reads_gmail?: boolean;
+  /**
    * Pre-approved scope for this routine's runs (#233). Written by the person who
    * authors the routine file, so nothing prompts at run time inside it. Only
    * `git_push` with explicit `branches` and `remotes` is accepted today (other
