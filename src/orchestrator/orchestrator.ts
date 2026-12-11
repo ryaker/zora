@@ -1678,7 +1678,7 @@ export class Orchestrator {
   /** TypeSafe (Jev) typed judgments via the OneCLI gateway; owner tasks only (state leaves the machine, API is metered). */
   private _typesafeToolFor(origin: TaskOrigin): CustomToolDefinition[] {
     if (!origin.ownerInstructed) return [];
-    this._typesafeTool ??= createTypesafeTool();
+    this._typesafeTool ??= createTypesafeTool({ network: this._policy.network });
     return [this._typesafeTool];
   }
 
