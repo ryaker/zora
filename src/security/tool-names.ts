@@ -298,6 +298,24 @@ export function isConnectorRead(tool: string): boolean {
  * subagent-spawn tool — a notify routine observes and reports, it never acts.
  * Enforced through the per-job capability token's `allowedTools`, not a prompt hint.
  */
+/**
+ * #377: the Gmail reads a report routine needs to triage the owner's inbox
+ * (the 8 AM "inbox triage" job was refused all of them on 2026-12-11).
+ * Exact names from the google connector (workspace-mcp, gmail/gmail_tools.py):
+ * search, read one message or thread, read a batch, and list labels. Nothing
+ * that sends, drafts, labels, filters, trashes or downloads attachments, so a
+ * routine still only observes. Not a `mcp__google__*` wildcard: that would
+ * also admit send_gmail_message and manage_gmail_filter.
+ */
+export const ROUTINE_GMAIL_READ_TOOLS = [
+  'search_gmail_messages',
+  'get_gmail_message_content',
+  'get_gmail_messages_content_batch',
+  'get_gmail_thread_content',
+  'get_gmail_threads_content_batch',
+  'list_gmail_labels',
+] as const;
+
 export const NOTIFY_ROUTINE_TOOLS = [
   ...READ_TOOL_ALIASES,
   'memory_search',
@@ -307,4 +325,6 @@ export const NOTIFY_ROUTINE_TOOLS = [
   // #353: a report routine (e.g. the weekday repo update) reads GitHub. GET
   // only, so it observes and never acts. Pinned to Zora's own server.
   qualifyZoraToolName('github_api'),
+  // #377: read the owner's Gmail (see ROUTINE_GMAIL_READ_TOOLS).
+  ...ROUTINE_GMAIL_READ_TOOLS,
 ] as const;

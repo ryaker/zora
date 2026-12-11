@@ -172,6 +172,25 @@ describe('NOTIFY_ROUTINE_TOOLS (#202)', () => {
     }
   });
 
+  it('#377: reads the owner\'s Gmail, never sends, drafts, labels, filters, trashes or downloads', async () => {
+    const { NOTIFY_ROUTINE_TOOLS } = await import('../../../src/security/tool-names.js');
+    const token = createCapabilityToken('job-notify', makePolicy(), { allowedTools: [...NOTIFY_ROUTINE_TOOLS] });
+    for (const ok of ['mcp__google__search_gmail_messages', 'mcp__google__get_gmail_message_content', 'mcp__google__get_gmail_messages_content_batch',
+      'mcp__google__get_gmail_thread_content', 'mcp__google__get_gmail_threads_content_batch', 'mcp__google__list_gmail_labels']) {
+      expect(enforceCapability(token, { type: 'tool', target: ok }).allowed).toBe(true);
+    }
+    for (const bad of ['mcp__google__send_gmail_message', 'mcp__google__draft_gmail_message', 'mcp__google__manage_gmail_label',
+      'mcp__google__manage_gmail_filter', 'mcp__google__modify_gmail_message_labels', 'mcp__google__batch_modify_gmail_message_labels',
+      'mcp__google__get_gmail_attachment_content', 'mcp__google__list_gmail_filters', 'mcp__google__search_drive_files']) {
+      expect(enforceCapability(token, { type: 'tool', target: bad }).allowed).toBe(false);
+    }
+  });
+
+  it('#377: an IMPOSSIBLE list rerun is not the owner and gets no Gmail', async () => {
+    const { IMPOSSIBLE_RERUN_TOOLS } = await import('../../../src/orchestrator/impossible-list.js');
+    expect(IMPOSSIBLE_RERUN_TOOLS.some((t) => t.includes('gmail'))).toBe(false);
+  });
+
   it('a token without an allowlist stays open (act routines unchanged)', () => {
     const token = createCapabilityToken('job-act', makePolicy());
     expect(enforceCapability(token, { type: 'tool', target: 'Bash' }).allowed).toBe(true);

@@ -26,7 +26,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { NOTIFY_ROUTINE_TOOLS } from '../security/tool-names.js';
+import { NOTIFY_ROUTINE_TOOLS, ROUTINE_GMAIL_READ_TOOLS } from '../security/tool-names.js';
 import { acquireFileLock } from '../skills/skill-acquirer.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -41,10 +41,12 @@ const MAX_ATTEMPTS_KEPT = 10;
 
 /**
  * A rerun reads, never acts or messages anyone. notify_user would ping the
- * owner once per entry; github_api is owner-only and a rerun is not the owner.
+ * owner once per entry; github_api and the owner's Gmail (#377) are for the
+ * owner's own jobs, and a rerun is not the owner.
  */
 export const IMPOSSIBLE_RERUN_TOOLS: string[] = NOTIFY_ROUTINE_TOOLS.filter(
-  (t) => t !== 'notify_user' && !t.endsWith('github_api'),
+  (t) => t !== 'notify_user' && !t.endsWith('github_api')
+    && !(ROUTINE_GMAIL_READ_TOOLS as readonly string[]).includes(t),
 );
 
 export interface ImpossibleAttempt {

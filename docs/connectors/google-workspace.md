@@ -33,6 +33,14 @@ on a fixed list, so they also cover tools a later `workspace-mcp` release adds.
 Check `zora-agent audit` after the first week to confirm the split matches what
 you expect.
 
+A scheduled report routine (`does = "notify"`, which covers every routine Zora
+makes herself) has a fixed tool list. From Google it gets Gmail reads only:
+`search_gmail_messages`, `get_gmail_message_content`,
+`get_gmail_messages_content_batch`, `get_gmail_thread_content`,
+`get_gmail_threads_content_batch` and `list_gmail_labels` (#377). It can't
+send, draft, label, filter, trash or open attachments, so an inbox triage
+routine reports what to do and leaves the doing to you or to a chat with Zora.
+
 ## Setup (about 10 minutes, once)
 
 ### 1. Install the tools on the Mac that runs Zora
