@@ -94,7 +94,7 @@ export GOOGLE_OAUTH_CLIENT_SECRET=…
 command = "/opt/homebrew/bin/uvx"    # `which uvx`; an absolute path survives launchd's PATH
 args = ["workspace-mcp", "--single-user",
         "--tools", "gmail", "drive", "calendar", "docs", "sheets",
-        "--tool-tier", "extended"]   # "core" has no draft_gmail_message
+        "--tool-tier", "extended"]   # "core" has no draft_gmail_message; batch_modify_gmail_message_labels needs "complete"
 env = { GOOGLE_OAUTH_CLIENT_ID = "env:GOOGLE_OAUTH_CLIENT_ID",
         GOOGLE_OAUTH_CLIENT_SECRET = "env:GOOGLE_OAUTH_CLIENT_SECRET",
         USER_GOOGLE_EMAIL = "you@gmail.com",

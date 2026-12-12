@@ -30,10 +30,8 @@ describe('#380 Gmail triage actions vs the approval scorer (unattended routine)'
     expect((await run(tool, args)).allow).toBe(true);
   });
 
-  it('a draft addressed to someone scores as a send and is refused when nobody can approve', async () => {
-    const r = await run('draft_gmail_message', { to: 'person@example.test', subject: 's', body: 'b' });
-    expect(r.allow).toBe(false);
-    expect(r.reason).toMatch(/approval_required/);
+  it('a draft addressed to someone is saved, not sent, so it runs without asking (the send is what asks)', async () => {
+    expect((await run('draft_gmail_message', { to: 'person@example.test', subject: 's', body: 'b' })).allow).toBe(true);
   });
 
   it('a filter that forwards mail is refused (top-level or nested), so no persistent forward can be set up unattended', async () => {
