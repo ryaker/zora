@@ -238,6 +238,11 @@ export function actionFromOperationArgument(
     if (effect === 'delete') return 'remote_delete';
     if (effect === 'send') return isSelfIdentityServer(tool, selfIdentityServers) ? 'send_as_zora' : 'send_message';
   }
+  // #380: a draft is saved in the owner's own Gmail, not delivered; its `to`
+  // is not an invitation. Without this a triage routine's addressed draft
+  // scored as a send and could not be created unattended. Sending stays
+  // classified (send_gmail_message, and forwarding filters, below).
+  if (normalizeToolName(tool) === 'draft_gmail_message') return undefined;
   // #279: some operations reach other people through an argument, not a verb.
   // `manage_event` with attendees emails them invitations as the user unless
   // `send_updates` is "none"; a Gmail filter with a forward address sends

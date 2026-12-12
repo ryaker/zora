@@ -84,6 +84,17 @@ describe('routine tools (#353)', () => {
     expect((await read('plain'))['reads_gmail']).toBeUndefined();
   });
 
+  it('label_gmail writes labels_gmail and reads_gmail; a bad value is rejected', async () => {
+    const tools = createRoutineTools({ manager, replyTarget: HERE });
+    await tool(tools, 'create_routine').handler({ name: 'triage', schedule: '0 8 * * *', prompt: 'x', label_gmail: true });
+    const bad = await tool(tools, 'create_routine').handler({ name: 'odd2', schedule: '0 8 * * *', prompt: 'x', label_gmail: 'yes' }) as Record<string, unknown>;
+    expect(bad['error']).toMatch(/label_gmail/);
+    await expect(fs.access(path.join(base, 'routines', 'odd2.toml'))).rejects.toThrow();
+    const raw = (smol.parse(await fs.readFile(path.join(base, 'routines', 'triage.toml'), 'utf8')) as { routine: Record<string, unknown> }).routine;
+    expect(raw['labels_gmail']).toBe(true);
+    expect(raw['reads_gmail']).toBe(true);
+  });
+
   it('refuses frequent, malformed or unbounded schedules', async () => {
     expect(scheduleProblem('* * * * *')).toMatch(/minute/);
     expect(scheduleProblem('*/5 * * * *')).toMatch(/minute/);
@@ -242,6 +253,20 @@ describe('RoutineManager delivery and validation (#353)', () => {
     expect(opts.deliveryNote).toBeUndefined();
     expect(opts.toolAllowlist).toEqual([...NOTIFY_ROUTINE_TOOLS]);
     expect(opts.onReplyCard).toBeUndefined();
+  });
+
+  it('#380: only opted-in report runs get Gmail labelling, without send or local reads', async () => {
+    const submit = vi.fn().mockResolvedValue('ok');
+    const manager = new RoutineManager(submit, base);
+    await manager.runRoutine(def({ reads_gmail: true, labels_gmail: false }));
+    await manager.runRoutine(def({ labels_gmail: true }));
+    expect(submit.mock.calls[0]![0].toolAllowlist).toEqual([...GMAIL_ROUTINE_TOOLS]);
+    const triage = submit.mock.calls[1]![0].toolAllowlist;
+    expect(triage).toContain('mcp__google__search_gmail_messages');
+    expect(triage).toContain('mcp__google__modify_gmail_message_labels');
+    for (const denied of ['mcp__google__send_gmail_message', 'Read', 'Bash']) {
+      expect(triage).not.toContain(denied);
+    }
   });
 
   it('#377: reads_gmail swaps the file reads for Gmail reads; a bad value rejects the routine', async () => {

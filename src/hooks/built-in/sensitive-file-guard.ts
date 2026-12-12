@@ -26,7 +26,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import type { ToolHook, ToolCallContext, ToolHookResult } from '../tool-hook-runner.js';
 import { createLogger } from '../../utils/logger.js';
-import { toolFilterMatches, SHELL_TOOL_ALIASES } from '../../security/tool-names.js';
+import { toolFilterMatches, normalizeToolName, SHELL_TOOL_ALIASES } from '../../security/tool-names.js';
 
 /**
  * Tools whose arguments name a file directly.
@@ -228,6 +228,19 @@ export function createSensitiveFileGuardHook(opts: { routinesDir?: string } = {}
   // No tools filter — applies to ALL tools so it catches Read, Grep, Glob, Bash, etc.
 
   async run(ctx: ToolCallContext): Promise<ToolHookResult> {
+    // #380: draft_gmail_message can attach a local file by `path` (the connector
+    // reads it under its own ALLOWED_FILE_DIRS). The file guards above look only at
+    // top-level path arguments, so a Gmail triage routine could otherwise copy a
+    // local file into a draft. Refuse `path` attachments on drafts; `content` and
+    // `url` attachments and plain drafts still work. Fails closed on odd shapes.
+    if (normalizeToolName(ctx.tool) === 'draft_gmail_message') {
+      const atts = ctx.arguments['attachments'];
+      const hasPath = (a: unknown): boolean => !!a && typeof a === 'object' && 'path' in (a as object);
+      if (atts !== undefined && atts !== null && (!Array.isArray(atts) || atts.some(hasPath))) {
+        return { allow: false, reason: 'Drafts may not attach local files by path (#380); attach by content or url' };
+      }
+    }
+
     // SEC-24: was `ctx.tool.toLowerCase()` — a fourth private normalisation.
     // Lowercasing alone happened to cover the SDK's `Read`/`Write`/`Edit`, but
     // not an MCP-qualified `mcp__zora-tools__read_file`, which slipped past the

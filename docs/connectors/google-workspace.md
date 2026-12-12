@@ -40,10 +40,15 @@ you ask for a job about your mail), it can search and read Gmail on the
 connector named `google`: `search_gmail_messages`, `get_gmail_message_content`,
 `get_gmail_messages_content_batch`, `get_gmail_thread_content`,
 `get_gmail_threads_content_batch` and `list_gmail_labels` (#377). It can't
-send, draft, label, filter, trash or open attachments, and it loses the local
+send, draft, filter, trash or open attachments, and it loses the local
 file reads, so a message that says "include ~/.env" has nothing to reach. Its
 report goes where the routine posts, so make it in a conversation only you can
 see.
+
+For inbox triage, `labels_gmail = true` (`create_routine`'s `label_gmail`, which
+implies `read_gmail`) adds six tools on the `google` connector: `modify_gmail_message_labels` and
+`batch_modify_gmail_message_labels` (file, star, mark read, archive), `draft_gmail_message`, `manage_gmail_label`, `manage_gmail_filter` and `get_gmail_attachment_content`. Never send_gmail_message: a send needs your approval of the exact text, in chat. Unattended, a draft addressed to someone (`to`) and a filter that forwards mail still ask for approval and are refused when nobody can approve; a filter without a forward address (e.g. auto-label) runs, and persists in your account until you delete it.
+Label changes can add TRASH, which Gmail keeps recoverable for 30 days.
 
 ## Setup (about 10 minutes, once)
 
@@ -89,7 +94,7 @@ export GOOGLE_OAUTH_CLIENT_SECRET=…
 command = "/opt/homebrew/bin/uvx"    # `which uvx`; an absolute path survives launchd's PATH
 args = ["workspace-mcp", "--single-user",
         "--tools", "gmail", "drive", "calendar", "docs", "sheets",
-        "--tool-tier", "extended"]   # "core" has no draft_gmail_message
+        "--tool-tier", "extended"]   # "core" has no draft_gmail_message; batch_modify_gmail_message_labels needs "complete"
 env = { GOOGLE_OAUTH_CLIENT_ID = "env:GOOGLE_OAUTH_CLIENT_ID",
         GOOGLE_OAUTH_CLIENT_SECRET = "env:GOOGLE_OAUTH_CLIENT_SECRET",
         USER_GOOGLE_EMAIL = "you@gmail.com",

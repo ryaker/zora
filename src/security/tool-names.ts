@@ -342,3 +342,25 @@ export const GMAIL_ROUTINE_TOOLS: readonly string[] = [
   ...NOTIFY_ROUTINE_TOOLS.filter((t) => !(READ_TOOL_ALIASES as readonly string[]).includes(t)),
   ...ROUTINE_GMAIL_READ_TOOLS,
 ];
+
+/**
+ * Gmail triage actions for a routine that opted in (`labels_gmail = true`,
+ * which implies reads_gmail): relabel (file, star, mark read, archive), create
+ * drafts, manage labels and filters, read attachments (Richard, 2026-12-12:
+ * "everything else is a go"). NOT send_gmail_message: a send needs the
+ * owner to approve the exact text, which only the chat path (where the
+ * send verb asks) can do. Pinned to the google connector like the reads.
+ */
+export const ROUTINE_GMAIL_LABEL_TOOLS = [
+  'modify_gmail_message_labels',
+  'batch_modify_gmail_message_labels',
+  'draft_gmail_message',
+  'manage_gmail_label',
+  'manage_gmail_filter',
+  'get_gmail_attachment_content',
+].map((t) => `mcp__${GMAIL_CONNECTOR_SERVER}__${t}`);
+
+export const GMAIL_LABEL_ROUTINE_TOOLS: readonly string[] = [
+  ...GMAIL_ROUTINE_TOOLS,
+  ...ROUTINE_GMAIL_LABEL_TOOLS,
+];
