@@ -255,6 +255,20 @@ describe('RoutineManager delivery and validation (#353)', () => {
     expect(opts.onReplyCard).toBeUndefined();
   });
 
+  it('#380: only opted-in report runs get Gmail labelling, without send or local reads', async () => {
+    const submit = vi.fn().mockResolvedValue('ok');
+    const manager = new RoutineManager(submit, base);
+    await manager.runRoutine(def({ reads_gmail: true, labels_gmail: false }));
+    await manager.runRoutine(def({ labels_gmail: true }));
+    expect(submit.mock.calls[0]![0].toolAllowlist).toEqual([...GMAIL_ROUTINE_TOOLS]);
+    const triage = submit.mock.calls[1]![0].toolAllowlist;
+    expect(triage).toContain('mcp__google__search_gmail_messages');
+    expect(triage).toContain('mcp__google__modify_gmail_message_labels');
+    for (const denied of ['mcp__google__send_gmail_message', 'Read', 'Bash']) {
+      expect(triage).not.toContain(denied);
+    }
+  });
+
   it('#377: reads_gmail swaps the file reads for Gmail reads; a bad value rejects the routine', async () => {
     const submit = vi.fn().mockResolvedValue('ok');
     await new RoutineManager(submit, base, 1000, () => undefined).runRoutine(def({ reads_gmail: true }));
