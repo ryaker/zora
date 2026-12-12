@@ -145,7 +145,11 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         expires_in_days: { type: 'number', description: `Days until the routine stops by itself. Default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}.` },
         read_gmail: {
           type: 'boolean',
-          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft, label or trash) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
+          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft or trash; for labelling use label_gmail) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
+        },
+        label_gmail: {
+          type: 'boolean',
+          description: 'true when the owner asked for a job that also files their email (inbox triage: label, star, mark read, archive). Implies read_gmail. Still never sends, drafts, or edits filters. Same caution about who can see this conversation.',
         },
       },
       required: ['name', 'schedule', 'prompt'],
@@ -165,6 +169,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
       if (!prompt) return { error: 'prompt must say what to do on each run' };
       // #377: reject a non-boolean rather than quietly saving a routine without Gmail.
       if (input['read_gmail'] !== undefined && typeof input['read_gmail'] !== 'boolean') return { error: 'read_gmail must be true or false' };
+      if (input['label_gmail'] !== undefined && typeof input['label_gmail'] !== 'boolean') return { error: 'label_gmail must be true or false' };
       const days = input['expires_in_days'] === undefined ? DEFAULT_ROUTINE_LIFETIME_DAYS : input['expires_in_days'];
       if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_ROUTINE_LIFETIME_DAYS) {
         return { error: `expires_in_days must be a whole number from 1 to ${MAX_ROUTINE_LIFETIME_DAYS}` };
@@ -192,7 +197,8 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         ...(timezone ? { timezone } : {}),
         ...(replyTarget ? { post_to: { ...replyTarget } } : {}),
         // #377: opt-in, from the owner's own task (these tools exist only there).
-        ...(input['read_gmail'] === true ? { reads_gmail: true } : {}),
+        ...(input['read_gmail'] === true || input['label_gmail'] === true ? { reads_gmail: true } : {}),
+        ...(input['label_gmail'] === true ? { labels_gmail: true } : {}),
       };
       const text = [
         `# Created by Zora with ${CREATE_ROUTINE_TOOL_NAME} on ${new Date().toISOString()} (#353).`,

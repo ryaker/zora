@@ -84,6 +84,17 @@ describe('routine tools (#353)', () => {
     expect((await read('plain'))['reads_gmail']).toBeUndefined();
   });
 
+  it('label_gmail writes labels_gmail and reads_gmail; a bad value is rejected', async () => {
+    const tools = createRoutineTools({ manager, replyTarget: HERE });
+    await tool(tools, 'create_routine').handler({ name: 'triage', schedule: '0 8 * * *', prompt: 'x', label_gmail: true });
+    const bad = await tool(tools, 'create_routine').handler({ name: 'odd2', schedule: '0 8 * * *', prompt: 'x', label_gmail: 'yes' }) as Record<string, unknown>;
+    expect(bad['error']).toMatch(/label_gmail/);
+    await expect(fs.access(path.join(base, 'routines', 'odd2.toml'))).rejects.toThrow();
+    const raw = (smol.parse(await fs.readFile(path.join(base, 'routines', 'triage.toml'), 'utf8')) as { routine: Record<string, unknown> }).routine;
+    expect(raw['labels_gmail']).toBe(true);
+    expect(raw['reads_gmail']).toBe(true);
+  });
+
   it('refuses frequent, malformed or unbounded schedules', async () => {
     expect(scheduleProblem('* * * * *')).toMatch(/minute/);
     expect(scheduleProblem('*/5 * * * *')).toMatch(/minute/);

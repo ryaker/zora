@@ -342,3 +342,21 @@ export const GMAIL_ROUTINE_TOOLS: readonly string[] = [
   ...NOTIFY_ROUTINE_TOOLS.filter((t) => !(READ_TOOL_ALIASES as readonly string[]).includes(t)),
   ...ROUTINE_GMAIL_READ_TOOLS,
 ];
+
+/**
+ * Gmail triage labelling for a routine that opted in (`labels_gmail = true`,
+ * which implies reads_gmail). Only the two message-label tools: add or remove
+ * labels on messages, which is how triage files, stars, marks read and
+ * archives (removing INBOX). Not send, draft, filter, label create/delete or
+ * attachments. Label changes can include TRASH, which Gmail keeps recoverable
+ * for 30 days. Pinned to the google connector like the reads.
+ */
+export const ROUTINE_GMAIL_LABEL_TOOLS = [
+  'modify_gmail_message_labels',
+  'batch_modify_gmail_message_labels',
+].map((t) => `mcp__${GMAIL_CONNECTOR_SERVER}__${t}`);
+
+export const GMAIL_LABEL_ROUTINE_TOOLS: readonly string[] = [
+  ...GMAIL_ROUTINE_TOOLS,
+  ...ROUTINE_GMAIL_LABEL_TOOLS,
+];

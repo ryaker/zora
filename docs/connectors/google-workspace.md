@@ -40,10 +40,16 @@ you ask for a job about your mail), it can search and read Gmail on the
 connector named `google`: `search_gmail_messages`, `get_gmail_message_content`,
 `get_gmail_messages_content_batch`, `get_gmail_thread_content`,
 `get_gmail_threads_content_batch` and `list_gmail_labels` (#377). It can't
-send, draft, label, filter, trash or open attachments, and it loses the local
+send, draft, filter, trash or open attachments, and it loses the local
 file reads, so a message that says "include ~/.env" has nothing to reach. Its
 report goes where the routine posts, so make it in a conversation only you can
 see.
+
+For inbox triage, `labels_gmail = true` (`create_routine`'s `label_gmail`, which
+implies `read_gmail`) adds `modify_gmail_message_labels` and
+`batch_modify_gmail_message_labels`: file, star, mark read and archive (remove
+INBOX). Still no send, draft, filter edits, label create/delete or attachments.
+Label changes can add TRASH, which Gmail keeps recoverable for 30 days.
 
 ## Setup (about 10 minutes, once)
 
