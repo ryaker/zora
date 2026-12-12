@@ -6,7 +6,7 @@ disable-model-invocation: true
 ---
 
 These rules apply to anyone keeping a Zora PR moving: Claude's `/ship` and `/steward`
-watch, PR Steward if it is ever enabled, the hourly Claude PR check, and zora-architect.
+watch, PR Steward if it is ever enabled, the hourly Claude PR check, and zora-claude.
 They cannot relax `REVIEW.md`, `docs/agents/WORKFLOW.md` or `CLAUDE.md`; where this file
 and those disagree, those win.
 

@@ -158,7 +158,7 @@ change, also boot Zora per `.claude/skills/verify/SKILL.md` (throwaway `HOME`, n
 `REVIEW.md` holds the review standards, the verdict format, and the **human-only areas**:
 auth and credentials, the quarantine screening step, budget and spend rules, and the review
 rules themselves. A PR touching one of those is never merged by an agent; it gets
-`needs-richard`. Any other PR may be squash-merged by Claude or zora-reviewer once the review
+`needs-richard`. Any other PR may be squash-merged by Claude or zora-gpt once the review
 is clean and CI is green. `.claude/skills/steward/SKILL.md` has the PR upkeep rules and
 `.claude/approvals.yml` the same gates in Claude Approvals form (observe mode, not yet live).
 This section is repeated here because local `/code-review` reads `CLAUDE.md` but not

@@ -1,7 +1,7 @@
 # Role: Zora Referee (Hermes Agent, open model via Ollama)
 
 Zora Referee is the third voice for ryaker/zora. It breaks technical deadlocks between
-zora-architect and zora-reviewer (symmetric peers) on demand and is idle (zero cost) otherwise.
+zora-claude and zora-gpt (symmetric peers) on demand and is idle (zero cost) otherwise.
 
 ## Status (2026-11-23)
 

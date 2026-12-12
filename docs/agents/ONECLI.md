@@ -26,14 +26,14 @@ and attached with `onecli agents grants attach-secret`.
 
 | # | Name | Type | Host pattern | Path pattern | Header / format | Attach to |
 |---|---|---|---|---|---|---|
-| 1 | `Anthropic` | anthropic | `api.anthropic.com` | (none) | `x-api-key: {value}` (set by type) | zora-architect |
-| 2 | `OpenAI` | openai | `api.openai.com` | (none) | `Authorization: Bearer {value}` (set by type) | zora-reviewer |
-| 3 | `Anthropic Admin (usage)` | generic | `api.anthropic.com` | `/v1/organizations/*` | `x-api-key` / `{value}` | zora-reviewer |
-| 4 | `OpenAI Admin (usage)` | generic | `api.openai.com` | `/v1/organization/*` | `Authorization` / `Bearer {value}` | zora-reviewer |
+| 1 | `Anthropic` | anthropic | `api.anthropic.com` | (none) | `x-api-key: {value}` (set by type) | zora-claude |
+| 2 | `OpenAI` | openai | `api.openai.com` | (none) | `Authorization: Bearer {value}` (set by type) | zora-gpt |
+| 3 | `Anthropic Admin (usage)` | generic | `api.anthropic.com` | `/v1/organizations/*` | `x-api-key` / `{value}` | zora-gpt |
+| 4 | `OpenAI Admin (usage)` | generic | `api.openai.com` | `/v1/organization/*` | `Authorization` / `Bearer {value}` | zora-gpt |
 | 5 | `GitHub zora-agents (API)` | generic | `api.github.com` | (none; the PAT itself is limited to ryaker/zora) | `Authorization` / `Bearer {value}` | both |
 | 6 | `GitHub zora-agents (git)` | generic | `github.com` | `/ryaker/zora*` | `Authorization` / `Basic {value}`, value = base64(`x-access-token:<PAT>`) | both |
-| 7 | `Nimble (MCP)` | generic | `mcp.nimbleway.com` | (none) | `Authorization` / `Bearer {value}` | zora-architect |
-| 8 | `Nimble (REST)` | generic | `sdk.nimbleway.com` | (none) | `Authorization` / `Bearer {value}` | zora-architect |
+| 7 | `Nimble (MCP)` | generic | `mcp.nimbleway.com` | (none) | `Authorization` / `Bearer {value}` | zora-claude |
+| 8 | `Nimble (REST)` | generic | `sdk.nimbleway.com` | (none) | `Authorization` / `Bearer {value}` | zora-claude |
 
 Keys to create first:
 - Anthropic: Console → Workspaces → new workspace `zora-agents` (monthly spend limit $140) and
@@ -45,7 +45,7 @@ Keys to create first:
   permissions Contents R/W, Pull requests R/W, Issues R/W, Metadata R; 90-day expiry.
 
 - Nimble: nimbleway.com → Settings → API Keys, a separate key named `zora-agents` (free tier, 5,000 requests).
-  The architect group already has Nimble's MCP server configured (`https://mcp.nimbleway.com/mcp`, header
+  The Zora Claude group already has Nimble's MCP server configured (`https://mcp.nimbleway.com/mcp`, header
   `Authorization: Bearer onecli-managed`, swapped by the gateway). Rows 7-8 come from `./zora-keys.sh nimble`.
 
 Auto-reload / Auto Recharge OFF in both orgs.
