@@ -1,7 +1,7 @@
 # Zora review standards
 
 How pull requests in ryaker/zora are reviewed and who may merge them. It applies to every
-reviewer: Claude (the hourly PR check and `/code-review`), zora-architect and zora-reviewer (each reviewing the other's PRs, never its own), and Richard.
+reviewer: Claude (the hourly PR check and `/code-review`), zora-claude and zora-gpt (each reviewing the other's PRs, never its own), and Richard.
 `CLAUDE.md` says what the code must be; this file says how a change gets judged and landed.
 
 Rules here come from feedback that repeated on real PRs. Add a rule when the same comment
@@ -70,7 +70,7 @@ Block the merge for any of these:
 
 A PR merges when the review verdict is `APPROVED:`, CI is green on the head commit, no
 review comment is still waiting on the author, and the PR touches no human-only area.
-Claude, zora-architect and zora-reviewer may squash-merge such a PR (an agent never merges its own PR) without waiting for Richard
+Claude, zora-claude and zora-gpt may squash-merge such a PR (an agent never merges its own PR) without waiting for Richard
 (Richard, 2026-11-28: "I prefer you merge when it's ready to merge and not need me").
 When in doubt, leave it unmerged with a comment saying what is unresolved.
 
@@ -103,7 +103,7 @@ The same list is in `.claude/approvals.yml` in machine-readable form; keep the t
   `policy-engine.ts` is routine enforcement code that many PRs touch.
 - `scripts/agents/usage-check.sh`
 - The budget table in `ops/spend.md` and the "Budget thresholds" section of
-  `docs/agents/WORKFLOW.md`. The reviewer's daily usage rows in `ops/spend.md` are routine.
+  `docs/agents/WORKFLOW.md`. zora-gpt's daily usage rows in `ops/spend.md` are routine.
 
 **Already protected before this file** (`docs/agents/WORKFLOW.md`, hard rule 4)
 - `.github/**`, every `policy.toml` and `src/templates/security-policy.toml.template`
