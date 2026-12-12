@@ -145,11 +145,11 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         expires_in_days: { type: 'number', description: `Days until the routine stops by itself. Default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}.` },
         read_gmail: {
           type: 'boolean',
-          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft or trash; for labelling use label_gmail) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
+          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft or trash; for labelling, drafting or filters use label_gmail) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
         },
         label_gmail: {
           type: 'boolean',
-          description: 'true when the owner asked for a job that also files their email (inbox triage: label, star, mark read, archive). Implies read_gmail. Still never sends, drafts, or edits filters. Same caution about who can see this conversation.',
+          description: 'true when the owner asked for a job that also files their email (inbox triage: label, star, mark read, archive). Implies read_gmail. Also drafts, manages labels and filters, reads attachments; never sends. Same caution about who can see this conversation.',
         },
       },
       required: ['name', 'schedule', 'prompt'],

@@ -344,16 +344,20 @@ export const GMAIL_ROUTINE_TOOLS: readonly string[] = [
 ];
 
 /**
- * Gmail triage labelling for a routine that opted in (`labels_gmail = true`,
- * which implies reads_gmail). Only the two message-label tools: add or remove
- * labels on messages, which is how triage files, stars, marks read and
- * archives (removing INBOX). Not send, draft, filter, label create/delete or
- * attachments. Label changes can include TRASH, which Gmail keeps recoverable
- * for 30 days. Pinned to the google connector like the reads.
+ * Gmail triage actions for a routine that opted in (`labels_gmail = true`,
+ * which implies reads_gmail): relabel (file, star, mark read, archive), create
+ * drafts, manage labels and filters, read attachments (Richard, 2026-12-12:
+ * "everything else is a go"). NOT send_gmail_message: a send needs the
+ * owner to approve the exact text, which only the chat path (where the
+ * send verb asks) can do. Pinned to the google connector like the reads.
  */
 export const ROUTINE_GMAIL_LABEL_TOOLS = [
   'modify_gmail_message_labels',
   'batch_modify_gmail_message_labels',
+  'draft_gmail_message',
+  'manage_gmail_label',
+  'manage_gmail_filter',
+  'get_gmail_attachment_content',
 ].map((t) => `mcp__${GMAIL_CONNECTOR_SERVER}__${t}`);
 
 export const GMAIL_LABEL_ROUTINE_TOOLS: readonly string[] = [

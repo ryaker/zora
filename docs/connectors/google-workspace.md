@@ -48,7 +48,7 @@ see.
 For inbox triage, `labels_gmail = true` (`create_routine`'s `label_gmail`, which
 implies `read_gmail`) adds `modify_gmail_message_labels` and
 `batch_modify_gmail_message_labels`: file, star, mark read and archive (remove
-INBOX). Still no send, draft, filter edits, label create/delete or attachments.
+INBOX), plus drafts, label and filter management and attachment reads. Never send: a send needs your approval of the exact text, in chat.
 Label changes can add TRASH, which Gmail keeps recoverable for 30 days.
 
 ## Setup (about 10 minutes, once)
