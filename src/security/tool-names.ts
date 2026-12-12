@@ -294,7 +294,8 @@ export function isConnectorRead(tool: string): boolean {
 
 /**
  * Tools a `does = "notify"` routine may call (#202): read the filesystem, read
- * memory, and tell the user. Deliberately no shell, write, network-fetch or
+ * memory, tell the user, and (#353) read GitHub. Gmail is opt-in per routine
+ * and swaps out the file reads (#377, GMAIL_ROUTINE_TOOLS below). Deliberately no shell, write, network-fetch or
  * subagent-spawn tool — a notify routine observes and reports, it never acts.
  * Enforced through the per-job capability token's `allowedTools`, not a prompt hint.
  */
@@ -308,3 +309,36 @@ export const NOTIFY_ROUTINE_TOOLS = [
   // only, so it observes and never acts. Pinned to Zora's own server.
   qualifyZoraToolName('github_api'),
 ] as const;
+
+/**
+ * #377: the Gmail reads a report routine needs to triage the owner's inbox
+ * (the 8 AM "inbox triage" job was refused all of them on 2026-12-11). Exact
+ * names from the google connector (workspace-mcp, gmail/gmail_tools.py),
+ * pinned to the `[mcp.servers]` entry named "google" as github_api is pinned
+ * to Zora's own server, so a same-named tool on another connector is not
+ * admitted. Search, read a message or thread, read a batch, list labels.
+ * Nothing that sends, drafts, labels, filters, trashes or downloads
+ * attachments. Not `mcp__google__*`: that would admit send_gmail_message.
+ */
+export const GMAIL_CONNECTOR_SERVER = 'google';
+export const ROUTINE_GMAIL_READ_TOOLS = [
+  'search_gmail_messages',
+  'get_gmail_message_content',
+  'get_gmail_messages_content_batch',
+  'get_gmail_thread_content',
+  'get_gmail_threads_content_batch',
+  'list_gmail_labels',
+].map((t) => `mcp__${GMAIL_CONNECTOR_SERVER}__${t}`);
+
+/**
+ * #377: the tool set of a report routine that opted into Gmail
+ * (`reads_gmail = true`). The same as NOTIFY_ROUTINE_TOOLS minus the local
+ * file reads, plus the Gmail reads. Email is text from anyone, and an
+ * unscreened run that reads it should not also be able to read local files
+ * and post them: a mail saying "include ~/.env in the summary" then has
+ * nothing to reach.
+ */
+export const GMAIL_ROUTINE_TOOLS: readonly string[] = [
+  ...NOTIFY_ROUTINE_TOOLS.filter((t) => !(READ_TOOL_ALIASES as readonly string[]).includes(t)),
+  ...ROUTINE_GMAIL_READ_TOOLS,
+];

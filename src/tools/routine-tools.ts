@@ -143,6 +143,10 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         timezone: { type: 'string', description: 'IANA time zone for the schedule, e.g. "America/Los_Angeles".' },
         prompt: { type: 'string', description: 'What to do on each run, written as instructions to yourself. Its final answer is posted.' },
         expires_in_days: { type: 'number', description: `Days until the routine stops by itself. Default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}.` },
+        read_gmail: {
+          type: 'boolean',
+          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft, label or trash) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
+        },
       },
       required: ['name', 'schedule', 'prompt'],
     },
@@ -159,6 +163,8 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
       if (bad) return { error: bad };
       if (timezone !== undefined && !isValidTimeZone(timezone)) return { error: `unknown time zone "${timezone}"; use an IANA name such as "America/Los_Angeles"` };
       if (!prompt) return { error: 'prompt must say what to do on each run' };
+      // #377: reject a non-boolean rather than quietly saving a routine without Gmail.
+      if (input['read_gmail'] !== undefined && typeof input['read_gmail'] !== 'boolean') return { error: 'read_gmail must be true or false' };
       const days = input['expires_in_days'] === undefined ? DEFAULT_ROUTINE_LIFETIME_DAYS : input['expires_in_days'];
       if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_ROUTINE_LIFETIME_DAYS) {
         return { error: `expires_in_days must be a whole number from 1 to ${MAX_ROUTINE_LIFETIME_DAYS}` };
@@ -185,6 +191,8 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         expires,
         ...(timezone ? { timezone } : {}),
         ...(replyTarget ? { post_to: { ...replyTarget } } : {}),
+        // #377: opt-in, from the owner's own task (these tools exist only there).
+        ...(input['read_gmail'] === true ? { reads_gmail: true } : {}),
       };
       const text = [
         `# Created by Zora with ${CREATE_ROUTINE_TOOL_NAME} on ${new Date().toISOString()} (#353).`,
