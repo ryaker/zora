@@ -1,7 +1,7 @@
 # Zora review standards
 
 How pull requests in ryaker/zora are reviewed and who may merge them. It applies to every
-reviewer: Claude (the hourly PR check and `/code-review`), zora-reviewer, and Richard.
+reviewer: Claude (the hourly PR check and `/code-review`), zora-architect and zora-reviewer (each reviewing the other's PRs, never its own), and Richard.
 `CLAUDE.md` says what the code must be; this file says how a change gets judged and landed.
 
 Rules here come from feedback that repeated on real PRs. Add a rule when the same comment
@@ -70,7 +70,7 @@ Block the merge for any of these:
 
 A PR merges when the review verdict is `APPROVED:`, CI is green on the head commit, no
 review comment is still waiting on the author, and the PR touches no human-only area.
-Claude and zora-reviewer may squash-merge such a PR without waiting for Richard
+Claude, zora-architect and zora-reviewer may squash-merge such a PR (an agent never merges its own PR) without waiting for Richard
 (Richard, 2026-11-28: "I prefer you merge when it's ready to merge and not need me").
 When in doubt, leave it unmerged with a comment saying what is unresolved.
 
