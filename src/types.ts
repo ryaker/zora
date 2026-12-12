@@ -879,7 +879,7 @@ export interface RoutineConfig {
    * does = "notify".
    */
   reads_gmail?: boolean;
-  /** Gmail triage: also add/remove labels on messages (file, star, mark read, archive). Implies reads_gmail; no send, draft, filters or attachments (GMAIL_LABEL_ROUTINE_TOOLS). */
+  /** Gmail triage: also add/remove labels on messages (file, star, mark read, archive). Implies reads_gmail. Adds relabel, draft, label and filter management, and attachment reads on the google connector (GMAIL_LABEL_ROUTINE_TOOLS); never send_gmail_message. Addressed drafts and forwarding filters still ask at the scorer (#380). */
   labels_gmail?: boolean;
   /**
    * Pre-approved scope for this routine's runs (#233). Written by the person who

@@ -145,7 +145,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         expires_in_days: { type: 'number', description: `Days until the routine stops by itself. Default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}.` },
         read_gmail: {
           type: 'boolean',
-          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft or trash; for labelling, drafting or filters use label_gmail) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
+          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft, relabel or trash; for labelling, drafting or filters use label_gmail) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
         },
         label_gmail: {
           type: 'boolean',
@@ -202,7 +202,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
       };
       const text = [
         `# Created by Zora with ${CREATE_ROUTINE_TOOL_NAME} on ${new Date().toISOString()} (#353).`,
-        '# Report-only (does = "notify"). Edit freely; to give it more, remove created_by and add what it needs.',
+        '# Report-only (does = "notify"), plus the Gmail triage tools if reads_gmail/labels_gmail are set below. Edit freely; to give it more, remove created_by and add what it needs.',
         smol.stringify({ routine, task: { prompt } }),
       ].join('\n');
 

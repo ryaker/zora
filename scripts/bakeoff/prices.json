@@ -1,7 +1,0 @@
-{
-  "_note": "$ per 1M tokens, from ollama.com/library/<model> on 2026-12-02. 'in' is uncached input; DeepSeek shows Peak/Off-Peak columns and these are the default-view figures.",
-  "glm-5.3:cloud": { "in": 1.40, "out": 4.40 },
-  "deepseek-v4.1-flash:1017-cloud": { "in": 0.30, "out": 1.20 },
-  "kimi-k3.1-pro:cloud": { "in": 2.00, "out": 10.00 },
-  "inkling-2-small:cloud": { "in": 0.30, "out": 1.00 }
-}

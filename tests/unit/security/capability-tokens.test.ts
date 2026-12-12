@@ -192,7 +192,7 @@ describe('NOTIFY_ROUTINE_TOOLS (#202)', () => {
     expect(enforceCapability(plain, { type: 'tool', target: 'mcp__google__search_gmail_messages' }).allowed).toBe(false);
   });
 
-  it('Gmail triage routine can relabel messages on google only; still no send/draft/filter/delete/attachments', async () => {
+  it('Gmail triage routine gets relabel, draft, label/filter management and attachment reads on google only; no send, no other server', async () => {
     const { GMAIL_LABEL_ROUTINE_TOOLS, GMAIL_ROUTINE_TOOLS } = await import('../../../src/security/tool-names.js');
     const token = createCapabilityToken('job-triage', makePolicy(), { allowedTools: [...GMAIL_LABEL_ROUTINE_TOOLS] });
     for (const ok of ['mcp__google__modify_gmail_message_labels', 'mcp__google__draft_gmail_message', 'mcp__google__manage_gmail_label', 'mcp__google__manage_gmail_filter', 'mcp__google__get_gmail_attachment_content', 'mcp__google__batch_modify_gmail_message_labels', 'mcp__google__search_gmail_messages']) {

@@ -46,9 +46,8 @@ report goes where the routine posts, so make it in a conversation only you can
 see.
 
 For inbox triage, `labels_gmail = true` (`create_routine`'s `label_gmail`, which
-implies `read_gmail`) adds `modify_gmail_message_labels` and
-`batch_modify_gmail_message_labels`: file, star, mark read and archive (remove
-INBOX), plus drafts, label and filter management and attachment reads. Never send: a send needs your approval of the exact text, in chat.
+implies `read_gmail`) adds six tools on the `google` connector: `modify_gmail_message_labels` and
+`batch_modify_gmail_message_labels` (file, star, mark read, archive), `draft_gmail_message`, `manage_gmail_label`, `manage_gmail_filter` and `get_gmail_attachment_content`. Never send_gmail_message: a send needs your approval of the exact text, in chat. Unattended, a draft addressed to someone (`to`) and a filter that forwards mail still ask for approval and are refused when nobody can approve; a filter without a forward address (e.g. auto-label) runs, and persists in your account until you delete it.
 Label changes can add TRASH, which Gmail keeps recoverable for 30 days.
 
 ## Setup (about 10 minutes, once)
