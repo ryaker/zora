@@ -60,6 +60,47 @@ Block the merge for any of these:
 - Conventional commit title with the gap or issue ID, e.g. `fix(security): … (SEC-21)`.
 - The PR is rebased on current `main` with no conflicts before it is approved.
 
+## Finder, then verifier
+
+Lesson from Anthropic's Code Review (finders propose, verifiers confirm; under 1% of kept
+findings were marked wrong). A reviewer's first pass is only a list of candidates.
+
+- Before posting `CHANGES REQUESTED:`, verify each **Important** candidate: reproduce it
+  (failing test, command output) or cite the exact code path that makes it true. Drop what
+  you cannot verify, or downgrade it to a Nit saying it is unverified.
+- For a large or security-sensitive diff, hand the candidates to a fresh subagent (or the
+  other agent) to check, without telling it your conclusion. Keep a finding only if it holds.
+- Classify each as new (the PR introduced it) or **Pre-existing**. Only new findings block.
+- When one finding is a bug, search the rest of the PR (and the files it touches) for the
+  same pattern and list every instance in the same review, so the author fixes them in one
+  round.
+
+## Later rounds review the change, not the whole PR again
+
+Review loops in Anthropic's data ran to dozens of rounds and drifted from the PR's intent,
+mostly re-flagging code that had been there since round 1.
+
+- Round 2 and later: review the commits since your last review, plus whether each earlier
+  Important finding is actually fixed. Do not raise new Important findings on code that
+  did not change since the round you first read it, unless the fix made it newly reachable.
+  Put those in a Pre-existing issue instead.
+- Re-read the PR description against the diff each round. If the diff has drifted from the
+  stated intent, say so; that is an Important finding (item 5 above).
+- This is not a round cap. It only keeps each round about what changed.
+
+## Measure the review loop
+
+Tune these rules one change at a time and keep a change only if the numbers improve.
+`scripts/agents/review-stats.sh [N]` prints, for the last N merged PRs: share that passed in
+one round, mean rounds to pass, and the longest loops (a baseline of 40 PRs on 2026-12-13:
+87% one-round, 1.27 mean rounds, two PRs at 5 rounds).
+
+- **Acted-on share.** For each finding, did the author fix it, reply that it was wrong, or
+  let it go? Findings answered "wrong" are the cost of a bad rule; reword or delete it.
+- **Incident eval.** When a merged PR is reverted or needs a hotfix, add one line to
+  `docs/agents/review-misses.md`: the PR, the bug, and which rule here would have caught it
+  (or the new rule to add). Re-check the last few entries when changing this file.
+
 ## Do not report
 
 - Formatting and style that `tsc` accepts and nothing else enforces.
