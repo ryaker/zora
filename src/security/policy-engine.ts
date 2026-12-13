@@ -715,7 +715,7 @@ export class PolicyEngine {
     addGrant?: (grant: ActionGrant) => void,
     /** #310: the calling job's id, recorded on grant entries. Never read from tool input. */
     jobId?: string,
-    /** #380 follow-up: the calling job's capability-token tool allowlist (trusted; read lazily, never from tool input). */
+    /** #380 follow-up: the Gmail triage tools strict drift may let through for this job (trusted, built by the orchestrator; read lazily, never from tool input). */
     getAllowedTools?: () => readonly string[] | undefined,
   ): (
     toolName: string,
@@ -937,7 +937,7 @@ export class PolicyEngine {
                   || ownMemorySave
                   // #353: Zora's own report-only routines; gated by their own limits.
                   || isDriftSafeOwnRoutineCall(toolName)
-                  // #380 follow-up: a triage routine's Gmail tools, only when its token lists them.
+                  // #380 follow-up: a triage routine's Gmail tools, only when its scope lists them.
                   || isDriftSafeOptedInTriageCall(toolName, getAllowedTools?.()));
               // A call Richard approved moments ago in the PreToolUse gate (it
               // runs before this) has his yes; drift must not undo it. This is

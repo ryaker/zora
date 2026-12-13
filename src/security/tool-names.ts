@@ -373,10 +373,12 @@ export const GMAIL_LABEL_ROUTINE_TOOLS: readonly string[] = [
  * label ids, which share no words with the routine's prompt, so strict mode
  * treated each one as destructive and nothing was filed.
  *
- * Exempt only when the job's capability token explicitly lists the tool, i.e.
- * a routine the owner opted into with `labels_gmail` (Richard, 2026-12-12:
- * "Yes to archive and label ... everything else is a go"). A chat task has no
- * allowlist, so its Gmail writes are judged by drift as before. The tools stay
+ * Exempt only when the job's triage scope lists the tool (Richard, 2026-12-12:
+ * "Yes to archive and label ... everything else is a go"). The orchestrator
+ * builds that scope: a Zora routine's token allowlist (so only `labels_gmail`
+ * routines), or the triage set for an owner-written act routine, which has
+ * every tool already. A chat task gets no scope, so its Gmail writes are
+ * judged by drift as before. The tools stay
  * pinned to the `google` connector, and the scorer still asks for what reaches
  * other people (a forwarding filter; send_gmail_message is never listed).
  */
