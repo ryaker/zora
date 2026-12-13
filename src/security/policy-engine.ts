@@ -42,7 +42,7 @@ import {
   writePolicyFile,
 } from './policy-serializer.js';
 import { createLogger } from '../utils/logger.js';
-import { normalizeToolName, toolFilterMatches, isDriftSafeRead, isDriftSafeMemoryWrite, isDriftSafeOwnRoutineCall } from './tool-names.js';
+import { normalizeToolName, toolFilterMatches, isDriftSafeRead, isDriftSafeMemoryWrite, isDriftSafeOwnRoutineCall, isDriftSafeOptedInTriageCall } from './tool-names.js';
 import { isDriftSafeBrowserCall, isDriftExemptBrowserOpen, zoraBrowserToolName } from '../tools/browser/classify.js';
 
 function reversalKey(tool: string, input: Record<string, unknown>): string {
@@ -715,6 +715,8 @@ export class PolicyEngine {
     addGrant?: (grant: ActionGrant) => void,
     /** #310: the calling job's id, recorded on grant entries. Never read from tool input. */
     jobId?: string,
+    /** #380 follow-up: the calling job's capability-token tool allowlist (trusted; read lazily, never from tool input). */
+    getAllowedTools?: () => readonly string[] | undefined,
   ): (
     toolName: string,
     input: Record<string, unknown>,
@@ -934,7 +936,9 @@ export class PolicyEngine {
                   || isDriftExemptBrowserOpen(toolName, input, mandate)
                   || ownMemorySave
                   // #353: Zora's own report-only routines; gated by their own limits.
-                  || isDriftSafeOwnRoutineCall(toolName));
+                  || isDriftSafeOwnRoutineCall(toolName)
+                  // #380 follow-up: a triage routine's Gmail tools, only when its token lists them.
+                  || isDriftSafeOptedInTriageCall(toolName, getAllowedTools?.()));
               // A call Richard approved moments ago in the PreToolUse gate (it
               // runs before this) has his yes; drift must not undo it. This is
               // a record of an approval, not a prediction, so a path that

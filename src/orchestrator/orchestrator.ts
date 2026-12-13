@@ -2954,6 +2954,8 @@ export class Orchestrator {
         if (tok) tok.grants = [...(tok.grants ?? []), grant];
       },
       jobId,
+      // #380 follow-up: strict drift exempts a triage routine's Gmail tools only when this job's token lists them.
+      () => this._activeTokens.get(jobId)?.allowedTools,
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
       // #325: the kill switch is checked before anything else, on every call.
