@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import fs from 'node:fs';
 import type { ZoraPolicy, FilesystemPolicy } from '../types.js';
+import { DRIFT_MISMATCH_MAX, type DriftScorer } from './drift-scorer.js';
 import { DEFAULT_DRIFT_BLOCKING_MODE } from '../config/defaults.js';
 import type { BudgetStatus, DryRunResult } from './security-types.js';
 import type { IntentCapsuleManager } from './intent-capsule.js';
@@ -120,6 +121,7 @@ export class PolicyEngine {
 
   // ─── Intent Capsule (ASI01) ─────────────────────────────────────
   private _intentCapsuleManager?: IntentCapsuleManager;
+  private _driftScorer?: DriftScorer;
   private _auditLogger?: AuditLogger;
   /** #310: reversals recorded before a call ran, waiting for its outcome. */
   private readonly _pendingReversals = new Map<string, { reversalId: string; jobId: string; kind: string; repo?: string; baseHead?: string }>();
@@ -172,6 +174,11 @@ export class PolicyEngine {
   /**
    * Sets an optional IntentCapsuleManager for goal drift detection.
    */
+  /** #385: optional relevance scorer; may only clear keyword-only drift. See drift-scorer.ts. */
+  setDriftScorer(scorer: DriftScorer | undefined): void {
+    this._driftScorer = scorer;
+  }
+
   setIntentCapsuleManager(manager: IntentCapsuleManager): void {
     this._intentCapsuleManager = manager;
   }
@@ -899,7 +906,21 @@ export class PolicyEngine {
           : `${toolName}: ${input['file_path'] ?? JSON.stringify(input)}`;
         const driftResult = this._intentCapsuleManager.checkDrift(driftAction, detail);
 
-        if (!driftResult.consistent) {
+        // #385: keywords may only clear a call, never block one on their own word.
+        // A keyword-only mismatch goes to the scorer, which sees the goal and this
+        // call only. Cleared unless it is a clear mismatch; a scorer failure
+        // (null) leaves the keyword verdict and the mode exactly as they were.
+        let scorerCleared = false;
+        if (!driftResult.consistent && driftResult.keywordOnly && this._driftScorer) {
+          const goal = this._intentCapsuleManager.getActiveCapsule()?.mandate ?? '';
+          const scored = await this._driftScorer(goal, toolName, input);
+          if (scored && scored.score > DRIFT_MISMATCH_MAX) {
+            log.info({ sessionId: this._sessionId, driftAction, score: scored.score }, 'Goal drift cleared by relevance scorer');
+            scorerCleared = true;
+          }
+        }
+
+        if (!driftResult.consistent && !scorerCleared) {
           // Flag for human review rather than blocking outright
           if (this._flagCallback) {
             const approved = await this._flagCallback(

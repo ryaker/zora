@@ -80,6 +80,7 @@ import { createTranscribeTool } from '../tools/transcribe-tool.js';
 import { createShowCardTool } from '../tools/show-card-tool.js';
 import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
+import { createTypesafeDriftScorer } from '../security/drift-scorer.js';
 import { createTypesafeTool } from '../tools/typesafe-tool.js';
 import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
@@ -563,6 +564,12 @@ export class Orchestrator {
       crypto.randomBytes(32).toString('hex'),
     );
     this._policyEngine.setIntentCapsuleManager(this._intentCapsuleManager);
+    // #385: relevance scorer for keyword-only drift. Wired only when the OneCLI gateway
+    // proxy is present (that is where the TypeSafe key lives); without it the keyword
+    // verdict and drift_blocking_mode apply unchanged, never a silent loosening.
+    if (process.env['HTTPS_PROXY'] ?? process.env['https_proxy']) {
+      this._policyEngine.setDriftScorer(createTypesafeDriftScorer({ network: this._policy.network }));
+    }
 
     // SEC-27: build the queue here when the entry point did not supply one, so
     // `zora-agent ask` has the same approval gate the daemon has. Previously
