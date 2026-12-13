@@ -17,7 +17,7 @@ const policy = (mode: 'strict' | 'advisory' | 'paranoid' = 'strict'): ZoraPolicy
   drift_blocking_mode: mode,
 });
 
-const run = (scorer: DriftScorer | undefined, goal: string, tool: string, input: Record<string, unknown>, mode: 'strict' | 'advisory' = 'strict', categories?: string[]) => {
+const run = (scorer: DriftScorer | undefined, goal: string, tool: string, input: Record<string, unknown>, mode: 'strict' | 'advisory' | 'paranoid' = 'strict', categories?: string[]) => {
   const pe = new PolicyEngine(policy(mode));
   const caps = new IntentCapsuleManager('s385');
   caps.createCapsule(goal, categories ? { allowedActionCategories: categories } : undefined);
@@ -51,6 +51,18 @@ describe('#385 drift relevance scorer', () => {
   it('scorer failure (null) leaves the keyword verdict and mode unchanged, not allow', async () => {
     expect((await run(async () => null, GOAL, ...CALL)).behavior).toBe('deny');
     expect((await run(async () => null, GOAL, ...CALL, 'advisory')).behavior).toBe('allow');
+  });
+
+  it('advisory mode never calls the scorer (no egress or spend for no effect)', async () => {
+    const scorer = vi.fn<DriftScorer>(async () => ({ score: 4 }));
+    expect((await run(scorer, GOAL, ...CALL, 'advisory')).behavior).toBe('allow');
+    expect(scorer).not.toHaveBeenCalled();
+  });
+
+  it('paranoid mode is not cleared by the scorer and never calls it', async () => {
+    const scorer = vi.fn<DriftScorer>(async () => ({ score: 4 }));
+    expect((await run(scorer, GOAL, ...CALL, 'paranoid')).behavior).toBe('deny');
+    expect(scorer).not.toHaveBeenCalled();
   });
 
   it('is not asked when the keywords already pass', async () => {

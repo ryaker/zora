@@ -911,7 +911,7 @@ export class PolicyEngine {
         // call only. Cleared unless it is a clear mismatch; a scorer failure
         // (null) leaves the keyword verdict and the mode exactly as they were.
         let scorerCleared = false;
-        if (!driftResult.consistent && driftResult.keywordOnly && this._driftScorer) {
+        if (!driftResult.consistent && driftResult.keywordOnly && this._driftScorer && this._driftBlockingMode === 'strict') {
           const goal = this._intentCapsuleManager.getActiveCapsule()?.mandate ?? '';
           const scored = await this._driftScorer(goal, toolName, input);
           if (scored && scored.score > DRIFT_MISMATCH_MAX) {
