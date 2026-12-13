@@ -60,8 +60,8 @@ PolicySerializer (src/security/policy-serializer.ts) separates policy I/O from t
 ### D8: Drift Blocking Modes
 
 Drift blocking is configurable via DEFAULT_DRIFT_BLOCKING_MODE (src/config/defaults.ts) and the security.drift_blocking_mode config field:
-- log_only: Detect and log drift; do not block (default for development)
-- strict: Block drift-categorized actions (recommended for production)
+- advisory: Detect and log drift; do not block (default since 2026-12-13)
+- strict: Block drift-categorized actions (opt-in via policy.toml)
 - paranoid: Block on any category mismatch, not just keyword mismatch (maximum security)
 
 ## Consequences

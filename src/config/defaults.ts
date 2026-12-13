@@ -90,11 +90,13 @@ export const DEFAULT_SECURITY: SecurityConfig = {
 };
 
 /**
- * Default drift blocking mode for ZoraPolicy.
+ * Default drift blocking mode for ZoraPolicy. Advisory by default (Richard, 2026-12-13):
+ * strict's keyword-overlap check blocked Gmail label/triage calls (0-13% overlap).
+ * Set drift_blocking_mode = "strict" in policy.toml to opt back in.
  * 'strict' blocks destructive actions (write_file/edit_file/shell_exec/shell_exec_destructive/git_push/unknown) on drift.
  * 'advisory' logs only; 'paranoid' blocks all drifting actions.
  */
-export const DEFAULT_DRIFT_BLOCKING_MODE = 'strict' as const satisfies 'advisory' | 'strict' | 'paranoid';
+export const DEFAULT_DRIFT_BLOCKING_MODE = 'advisory' as const satisfies 'advisory' | 'strict' | 'paranoid';
 
 export const DEFAULT_STEERING: SteeringConfig = {
   enabled: true,
