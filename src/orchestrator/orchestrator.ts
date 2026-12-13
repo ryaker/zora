@@ -69,7 +69,7 @@ import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT, AdvisorPro
 import { checkDone, buildRevisionPrompt, shortfallNote, DONE_CHECK_SYSTEM_PROMPT, DONE_CHECK_EVENT_SOURCE, type DoneCheckResult } from './done-check.js';
 import { ImpossibleList, sweepImpossible, rerunPrompt, IMPOSSIBLE_RERUN_TOOLS, type SweepSummary } from './impossible-list.js';
 import { retireUnusedSkills, recordSkillUse, DEFAULT_SKILL_IDLE_DAYS } from '../skills/skill-retirement.js';
-import { toolNameEquals } from '../security/tool-names.js';
+import { toolNameEquals, ROUTINE_GMAIL_LABEL_TOOLS } from '../security/tool-names.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
 import { createInstallSkillTool } from '../tools/install-skill-tool.js';
@@ -1469,7 +1469,7 @@ export class Orchestrator {
       // #279: `[mcp.servers]` connectors (Gmail, Drive, …). Before this they were
       // parsed and then dropped: no provider ever received them.
       ...(this._config.mcp?.servers ? { mcpServers: this._config.mcp.servers } : {}),
-      canUseTool: this._buildTokenAwareCanUseTool(jobId, origin),
+      canUseTool: this._buildTokenAwareCanUseTool(jobId, origin, options.routineRun === true),
       sdkHooks: hookBridge.hooks,
       ...(options.images?.length ? { images: options.images } : {}),
     };
@@ -2944,7 +2944,7 @@ export class Orchestrator {
    * token restrictions on path and command inputs before delegating to the
    * policy engine. Call this once per job to get a closure bound to jobId.
    */
-  private _buildTokenAwareCanUseTool(jobId: string, origin: TaskOrigin = UNKNOWN_ORIGIN): (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
+  private _buildTokenAwareCanUseTool(jobId: string, origin: TaskOrigin = UNKNOWN_ORIGIN, routineRun = false): (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
     // #233: grants are read lazily from the job's token (never from tool input).
     const policyCanUseTool = this._policyEngine.createCanUseTool(
       () => this._activeTokens.get(jobId)?.grants,
@@ -2954,6 +2954,17 @@ export class Orchestrator {
         if (tok) tok.grants = [...(tok.grants ?? []), grant];
       },
       jobId,
+      // #380 follow-up: the Gmail triage tools strict drift may let through for
+      // this job. A scoped routine (Zora's, notify) gets what its token lists,
+      // so only a labels_gmail routine. An owner-written "act" routine has no
+      // allowlist: the owner gave it every tool, and the live 8 AM triage
+      // (inbox-triage-report) is one, so it gets the triage set. Chat tasks
+      // get none. routineRun is set only by the RoutineManager hook-up.
+      () => {
+        const listed = this._activeTokens.get(jobId)?.allowedTools ?? [];
+        if (listed.length > 0) return listed;
+        return routineRun ? ROUTINE_GMAIL_LABEL_TOOLS : undefined;
+      },
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
       // #325: the kill switch is checked before anything else, on every call.

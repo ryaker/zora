@@ -642,3 +642,60 @@ describe('PERF-06 — custom tools built once at boot', () => {
     expect(tools(orchestrator)._getCustomTools()).not.toBe(before);
   }, 60_000);
 });
+
+// ─── #380 follow-up: Gmail triage vs strict drift, as wired by the orchestrator ───
+
+describe('#380 follow-up — triage scope for strict drift', () => {
+  let testDir: string;
+  let orchestrator: Orchestrator;
+  type Can = (t: string, i: Record<string, unknown>, o: { signal: AbortSignal }) => Promise<{ behavior: string }>;
+  const internals = (o: Orchestrator) => o as unknown as {
+    _buildTokenAwareCanUseTool(id: string, origin?: unknown, routineRun?: boolean): Can;
+    _intentCapsuleManager: { createCapsule(goal: string): unknown };
+  };
+  const RELABEL = { message_ids: ['18c2f0a1b2'], remove_label_ids: ['INBOX'] };
+  const signal = () => ({ signal: new AbortController().signal });
+
+  beforeEach(async () => {
+    testDir = path.join(os.tmpdir(), `zora-380-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    await fsp.mkdir(testDir, { recursive: true });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const config = makeConfig(testDir, path.join(testDir, 'SOUL.md'));
+    config.memory.long_term_file = path.join(testDir, 'memory', 'MEMORY.md');
+    config.memory.daily_notes_dir = path.join(testDir, 'memory', 'daily');
+    config.memory.items_dir = path.join(testDir, 'memory', 'items');
+    config.memory.categories_dir = path.join(testDir, 'memory', 'categories');
+    config.memory.auto_extract = false;
+    config.security.policy_file = path.join(testDir, 'policy.toml');
+    config.security.audit_log = path.join(testDir, 'audit', 'audit.jsonl');
+    config.steering.enabled = false;
+    config.notifications.enabled = false;
+    orchestrator = new Orchestrator({
+      config,
+      policy: { ...makePolicy(), drift_blocking_mode: 'strict' },
+      providers: [new MockProvider({ name: 'primary', rank: 1 })],
+      baseDir: testDir,
+      skipChannels: true,
+    });
+    await orchestrator.boot();
+    internals(orchestrator)._intentCapsuleManager.createCapsule('Triage my inbox: sort each thread into a bucket and file it');
+  });
+
+  afterEach(async () => {
+    if (orchestrator?.isBooted) await orchestrator.shutdown();
+    vi.restoreAllMocks();
+    await fsp.rm(testDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it('an owner-written routine run (no allowlist) may relabel; a chat task may not', async () => {
+    const o = internals(orchestrator);
+    expect((await o._buildTokenAwareCanUseTool('job-routine', undefined, true)('mcp__google__batch_modify_gmail_message_labels', RELABEL, signal())).behavior).toBe('allow');
+    expect((await o._buildTokenAwareCanUseTool('job-chat', undefined, false)('mcp__google__batch_modify_gmail_message_labels', RELABEL, signal())).behavior).toBe('deny');
+  }, 30_000);
+
+  it('the scope never covers send, even on a routine run', async () => {
+    const o = internals(orchestrator);
+    expect((await o._buildTokenAwareCanUseTool('job-routine', undefined, true)('mcp__google__send_gmail_message', { to: 'x@example.com' }, signal())).behavior).toBe('deny');
+  }, 30_000);
+});
