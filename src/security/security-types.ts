@@ -117,6 +117,8 @@ export interface DriftCheckResult {
   consistent: boolean;
   confidence: number;
   reason?: string;
+  /** #385: true when the only evidence of drift is keyword overlap (not expiry or a barred category); only then may a scorer clear the call. */
+  keywordOnly?: boolean;
   action: string;
   mandateHash: string;
 }

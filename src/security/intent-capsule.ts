@@ -154,6 +154,7 @@ export class IntentCapsuleManager {
         consistent: false,
         confidence: 1.0,
         reason: 'Action detail contains no meaningful keywords — cannot verify mandate alignment',
+        keywordOnly: true,
         action: actionType,
         mandateHash: capsule.mandateHash,
       };
@@ -188,6 +189,7 @@ export class IntentCapsuleManager {
       consistent,
       confidence,
       ...(!consistent ? {
+        keywordOnly: true,
         reason: suspiciousCount > 0
           ? `Low mandate relevance (${(overlapRatio * 100).toFixed(0)}% overlap → ${(effectiveRatio * 100).toFixed(0)}% effective overlap, ${suspiciousCount} suspicious term${suspiciousCount > 1 ? 's' : ''} detected)`
           : `Low mandate relevance (${(overlapRatio * 100).toFixed(0)}% keyword overlap)`,
