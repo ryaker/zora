@@ -193,3 +193,14 @@
 - Not filed: OneCLI v3 migration. It is Richard's account/infrastructure; a plain-words note goes to #zora-agents, not `needs-richard` on a PR.
 - Critique (reviewer): pending.
 - Decision issue: none.
+
+## 2026-12-14 — Weekly round: WATCHLIST releases
+- Sources: GitHub releases API for every WATCHLIST repo, read Dec 14, 2026; bodies read for OneCLI v3.2.0–v3.4.0 and Claude Agent SDK v0.3.341/345/346. Nimble MCP still 401, so 0 Nimble requests; 9 list calls plus 6 body calls. OpenClaw v2026.12.11 body only links external notes (not read). `meetopenbot/openbot` and the NVIDIA repo not checked.
+- Release changes:
+  1. **OneCLI v3.2.0 → v3.4.0** (Dec 10–13): v3.2.0 replaces agents/items with agent sessions and services (identities, post-quantum TLS); v3.3.0 removes devices/machines and the vault Access page; v3.4.0 scopes gateway CORS to the dashboard origin, upgrades better-auth (four advisories), and upgrades old databases through 3.1.0. Relevance: **adopt-check, operator action**. Four releases in a week on top of the breaking v3.0.0; the migration note from Dec 7 stands. Richard decides when; do not auto-upgrade to `latest`. v3.4.0 is the first release with a database upgrade path from 1.x/2.x, so waiting for it was reasonable.
+  2. **Claude Agent SDK v0.3.338–346**: our range is `^0.3.332`, so installs can already resolve to 0.3.346. Notable: `settingsDelivery` unset is deprecated (future default `'initialize'`, needs Claude Code ≥ 2.1.327); inline `sandbox` option semantics changed (`filesystem.disabled`, `allowRead` inside `denyRead` no longer apply inline); prompt streams and `streamInput()` now throw `TypeError` on control messages; `agents` option no longer drops all agents when one is invalid. Relevance: **adopt-check**. We don't use the SDK `sandbox` option (shell sandbox is `src/security/shell-sandbox.ts`, unverified for the option elsewhere), but the bump check (#334) should grep for `settingsDelivery`, `sandbox:` and `streamInput`.
+  3. **OpenClaw v2026.12.11 / v2026.11.33**: notes link out only; not read. **Watch**; read the changelog next round.
+  4. **DeepSeek Harness dsh-v0.3.0-rc.2** (Dec 14, minor bump), **Hermes v1.0.4** (Referee runtime, major since v0.23.x), **OpenBot v1.2.22**, **OpenCode v2.5.1**, **OpenAI Agents JS 0.23.2**, **NanoClaw (still v2026.11.0)**: no notes read; **ignore**, except Hermes: check the v1.0 notes before the Referee is next upgraded.
+- Ranked shortlist: nothing new. The two items from the Dec 7 round (routine/retry privilege audit; approved-equals-executed shell test) and the SDK bump check (#334) remain the queue.
+- Critique (reviewer): pending.
+- Decision issue: none.
