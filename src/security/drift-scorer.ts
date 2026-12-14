@@ -22,6 +22,7 @@
  */
 import { gatewayTransport, networkAllowsHost, TYPESAFE_HOST, type TypesafeTransport } from '../tools/typesafe-tool.js';
 import { createLogger } from '../utils/logger.js';
+import type { DriftConfig } from '../types.js';
 import { DEFAULT_OLLAMA_MODEL } from '../providers/model-defaults.js';
 
 const log = createLogger('drift-scorer');
@@ -103,14 +104,7 @@ export function createTypesafeDriftScorer(opts: DriftScorerOptions = {}): DriftS
 
 // ─── #394: model judge (Ollama by default) ──────────────────────────
 
-/** `[drift]` in config.toml. */
-export interface DriftConfig {
-  /** Who judges meaning. 'off' keeps keyword-only drift (and an advisory default mode). */
-  judge: 'ollama' | 'typesafe' | 'off';
-  /** Ollama model for the judge; default is the main Ollama provider's model. */
-  judge_model?: string;
-}
-
+export type { DriftConfig };
 export const DEFAULT_DRIFT_CONFIG: DriftConfig = { judge: 'ollama' };
 
 /** Unknown or malformed values fall back to the default rather than turning the judge off silently. */
