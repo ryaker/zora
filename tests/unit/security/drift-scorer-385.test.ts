@@ -59,10 +59,10 @@ describe('#385 drift relevance scorer', () => {
     expect(scorer).not.toHaveBeenCalled();
   });
 
-  it('paranoid mode is not cleared by the scorer and never calls it', async () => {
-    const scorer = vi.fn<DriftScorer>(async () => ({ score: 4 }));
+  it('paranoid mode asks the judge (#394): a clear mismatch is still denied', async () => {
+    const scorer = vi.fn<DriftScorer>(async () => ({ score: 0 }));
     expect((await run(scorer, GOAL, ...CALL, 'paranoid')).behavior).toBe('deny');
-    expect(scorer).not.toHaveBeenCalled();
+    expect(scorer).toHaveBeenCalledTimes(1);
   });
 
   it('is not asked when the keywords already pass', async () => {

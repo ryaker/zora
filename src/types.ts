@@ -719,6 +719,8 @@ export interface ZoraConfig {
   skills?: SkillsConfig;
   /** #298: Zora's own browser; see BrowserConfig. */
   browser?: BrowserConfig;
+  /** #394: who judges goal drift by meaning; see DriftConfig. */
+  drift?: import('./security/drift-scorer.js').DriftConfig;
 }
 
 /**

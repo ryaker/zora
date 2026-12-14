@@ -731,3 +731,27 @@ enabled = true            # default; false turns off the check and the automatic
 revise = true             # default; false sends a failing answer with the note, no revision
 rerun_impossible = true   # default; false keeps the list but never reruns it automatically
 ```
+
+## `[drift]` (goal-drift judge, #394)
+
+Goal drift compares each tool call with the goal the owner gave. Keyword overlap is
+only a pre-filter: a call whose words match the goal passes with no model call. A
+keyword miss is a suspicion, and in an enforcing mode a model decides by meaning
+(so "label this receipt" serves "triage my inbox"). The judge sees only the goal and
+the bounded tool call (never web, email or tool-result text), can only clear a
+keyword-only flag, and never overrides an expired capsule or a barred category.
+
+```toml
+[drift]
+judge = "ollama"        # "ollama" (default, the main Ollama provider) | "typesafe" | "off"
+judge_model = "..."     # optional; default is the Ollama provider's model
+```
+
+**Default mode.** If `drift_blocking_mode` is not set in policy.toml: `strict` when a
+judge is reachable at boot, otherwise `advisory` with one startup warning (keyword-only
+enforcement is what used to block Gmail triage). An explicit `drift_blocking_mode`
+always wins. The judge is called only when its answer changes the outcome (strict or
+paranoid mode about to deny a destructive/unknown call, or about to ask a human);
+never in advisory mode. If the judge times out or answers badly, it is retried once;
+then the keyword verdict stands, so an outage is never "allow everything". Each judged
+call is written to the audit log (`goal_drift`, `judged: true`, score; no arguments).
