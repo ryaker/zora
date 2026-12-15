@@ -62,6 +62,8 @@ const log = createLogger('ollama-provider');
  * until 30 turns ran out, and the person got only "Sorry, that failed".
  */
 const MAX_DENIALS_PER_TOOL = 3;
+/** #396: share of the turn budget after which the model is told to start wrapping up. */
+const WRAP_UP_FRACTION = 0.8;
 
 /** Turn budget when neither the task nor config.toml sets max_turns. */
 const DEFAULT_MAX_TURNS = 50;
@@ -352,7 +354,18 @@ export class OllamaProvider implements LLMProvider {
     let mustAnswer = false;
 
     try {
+      let warned = false;
       for (let turn = 1; turn <= maxTurns; turn++) {
+        // #396: a long routine (inbox triage hit 100 turns) must post what it
+        // finished rather than nothing. Warn at 80% with tools still on; on the
+        // last turn take tools away so the model can only answer.
+        if (maxTurns > 1 && turn === maxTurns && !mustAnswer) {
+          mustAnswer = true;
+          messages.push({ role: 'user', content: turnLimitNote(turn, maxTurns, true) });
+        } else if (!warned && !mustAnswer && maxTurns >= 5 && turn >= Math.ceil(maxTurns * WRAP_UP_FRACTION)) {
+          warned = true;
+          messages.push({ role: 'user', content: turnLimitNote(turn, maxTurns, false) });
+        }
         yield this._event('turn.start', { turn });
 
         const reply = yield* this._chatOnce(model, messages, sendTools && !mustAnswer ? tools : null, abortController.signal);
@@ -795,3 +808,12 @@ export function refusedRepeatedlyNote(tool: string, times: number): string {
     + 'and what would unblock it (who has to change what). Do not claim it was done.';
 }
 
+
+/** #396: shown to the model as the turn budget runs out, so partial progress is reported. */
+export function turnLimitNote(turn: number, maxTurns: number, final: boolean): string {
+  return final
+    ? `[Zora runtime] This is the last turn (${turn}/${maxTurns}) and tools are off. Reply now with a final answer: what you finished, `
+      + 'what is left undone, and anything that failed. Do not claim unfinished work was done.'
+    : `[Zora runtime] You have used ${turn - 1} of ${maxTurns} turns. Finish the most important remaining work and be ready to give `
+      + 'your final answer within the next few turns, reporting what is done and what is left.';
+}
