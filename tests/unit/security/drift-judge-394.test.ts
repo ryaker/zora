@@ -128,8 +128,8 @@ describe('#394 default mode resolution', () => {
 describe('#394 resolveDriftJudge / config', () => {
   const ollama = { type: 'ollama', enabled: true, endpoint: 'http://x:1', model: 'm1' };
   it('parses [drift] strictly with a safe default', () => {
-    expect(driftConfigFrom(undefined)).toEqual({ judge: 'ollama' });
-    expect(driftConfigFrom({ judge: 'bogus' })).toEqual({ judge: 'ollama' });
+    expect(driftConfigFrom(undefined)).toEqual({ judge: 'auto' });
+    expect(driftConfigFrom({ judge: 'bogus' })).toEqual({ judge: 'auto' });
     expect(driftConfigFrom({ judge: 'off', judge_model: ' q ' })).toEqual({ judge: 'off', judge_model: 'q' });
   });
   it('ollama reachable → scorer; unreachable / absent / off → warning, no scorer', async () => {
@@ -162,5 +162,71 @@ describe('#394 createOllamaDriftScorer', () => {
   it('returns null on HTTP error or throw', async () => {
     expect(await createOllamaDriftScorer({ model: 'm', fetchImpl: reply('{"score":4}', false) })('g', 't', {})).toBeNull();
     expect(await createOllamaDriftScorer({ model: 'm', fetchImpl: (async () => { throw new Error('x'); }) as never })('g', 't', {})).toBeNull();
+  });
+});
+
+describe('#398 judge = "auto"', () => {
+  const ollama = { type: 'ollama', enabled: true, model: 'm' };
+  const net = { allowed_domains: ['api.typesafe.ai'], denied_domains: [] as string[] };
+  const jevAnswer = (score: number) => vi.fn(async () => ({ status: 200, text: JSON.stringify({ answers: { relevance: { type: 'score', score } } }) }));
+  const jevDown = () => vi.fn(async () => ({ status: 503, text: '' }));
+  const ollamaFetch = (score: number) => vi.fn(async () => new Response(JSON.stringify({ message: { content: JSON.stringify({ score }) } }))) as unknown as typeof fetch;
+  const base = { ollamaReachable: async () => true };
+
+  it('is the default config', () => {
+    expect(driftConfigFrom({ judge: 'auto' })).toEqual({ judge: 'auto' });
+  });
+
+  it('picks Jev when the gateway is present and the network allows it', async () => {
+    const t = jevAnswer(4); const f = ollamaFetch(0);
+    const r = await resolveDriftJudge({ judge: 'auto' }, [ollama], { ...base, gatewayPresent: true, network: net, typesafeTransport: t, fetchImpl: f });
+    expect(await r.scorer!('g', 'tool', {})).toEqual({ score: 4 });
+    expect(t).toHaveBeenCalledTimes(1);
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it('falls through to Ollama when Jev answers null', async () => {
+    const t = jevDown(); const f = ollamaFetch(3);
+    const r = await resolveDriftJudge({ judge: 'auto' }, [ollama], { ...base, gatewayPresent: true, network: net, typesafeTransport: t, fetchImpl: f });
+    expect(await r.scorer!('g', 'tool', {})).toEqual({ score: 3 });
+    expect(t).toHaveBeenCalled();
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses Ollama when there is no gateway, and sends nothing to Jev', async () => {
+    const t = jevAnswer(4); const f = ollamaFetch(2);
+    const r = await resolveDriftJudge({ judge: 'auto' }, [ollama], { ...base, gatewayPresent: false, network: net, typesafeTransport: t, fetchImpl: f });
+    expect(await r.scorer!('g', 'tool', {})).toEqual({ score: 2 });
+    expect(t).not.toHaveBeenCalled();
+  });
+
+  it('a network deny on api.typesafe.ai sends nothing and uses Ollama', async () => {
+    const t = jevAnswer(4); const f = ollamaFetch(1);
+    const r = await resolveDriftJudge({ judge: 'auto' }, [ollama], { ...base, gatewayPresent: true, network: { allowed_domains: [], denied_domains: ['api.typesafe.ai'] }, typesafeTransport: t, fetchImpl: f });
+    expect(await r.scorer!('g', 'tool', {})).toEqual({ score: 1 });
+    expect(t).not.toHaveBeenCalled();
+  });
+
+  it('Jev alone when no Ollama is available; null stays null (engine keeps the keyword verdict)', async () => {
+    const r = await resolveDriftJudge({ judge: 'auto' }, [], { gatewayPresent: true, network: net, typesafeTransport: jevDown() });
+    expect(r.scorer).toBeTypeOf('function');
+    expect(await r.scorer!('g', 'tool', {})).toBeNull();
+  });
+
+  it('advisory with a warning when neither backend is usable', async () => {
+    const r = await resolveDriftJudge({ judge: 'auto' }, [], { gatewayPresent: false });
+    expect(r.scorer).toBeUndefined();
+    expect(r.warning).toMatch(/Jev/);
+  });
+
+  it('explicit ollama and typesafe never cross over', async () => {
+    const t = jevDown(); const f = ollamaFetch(4);
+    const jev = await resolveDriftJudge({ judge: 'typesafe' }, [ollama], { ...base, gatewayPresent: true, network: net, typesafeTransport: t, fetchImpl: f });
+    expect(await jev.scorer!('g', 'tool', {})).toBeNull();
+    expect(f).not.toHaveBeenCalled();
+    const t2 = jevAnswer(4);
+    const oll = await resolveDriftJudge({ judge: 'ollama' }, [ollama], { ...base, gatewayPresent: true, network: net, typesafeTransport: t2, fetchImpl: ollamaFetch(0) });
+    expect(await oll.scorer!('g', 'tool', {})).toEqual({ score: 0 });
+    expect(t2).not.toHaveBeenCalled();
   });
 });
