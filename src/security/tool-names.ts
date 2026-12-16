@@ -321,6 +321,8 @@ export const NOTIFY_ROUTINE_TOOLS = [
  * attachments. Not `mcp__google__*`: that would admit send_gmail_message.
  */
 export const GMAIL_CONNECTOR_SERVER = 'google';
+/** #399: the triage classifier, pinned to Zora's own server like github_api. */
+export const CLASSIFY_MAIL_QUALIFIED = qualifyZoraToolName('classify_mail');
 export const ROUTINE_GMAIL_READ_TOOLS = [
   'search_gmail_messages',
   'get_gmail_message_content',
@@ -341,6 +343,10 @@ export const ROUTINE_GMAIL_READ_TOOLS = [
 export const GMAIL_ROUTINE_TOOLS: readonly string[] = [
   ...NOTIFY_ROUTINE_TOOLS.filter((t) => !(READ_TOOL_ALIASES as readonly string[]).includes(t)),
   ...ROUTINE_GMAIL_READ_TOOLS,
+  // #399: Jev classifies the threads (capped sender/subject/snippet, fixed labels).
+  // Deliberately not typesafe_judge: that takes any state, so a run that has read
+  // mail could send bodies to a third party.
+  CLASSIFY_MAIL_QUALIFIED,
 ];
 
 /**
@@ -384,6 +390,7 @@ export const GMAIL_LABEL_ROUTINE_TOOLS: readonly string[] = [
  */
 export function isDriftSafeOptedInTriageCall(tool: string, allowedTools: readonly string[] | undefined): boolean {
   if (!allowedTools || allowedTools.length === 0) return false;
-  if (!toolFilterMatches(ROUTINE_GMAIL_LABEL_TOOLS, tool)) return false;
+  // #399: classify_mail's text is thread ids and subjects, like the relabel calls (no goal words).
+  if (!toolFilterMatches([...ROUTINE_GMAIL_LABEL_TOOLS, CLASSIFY_MAIL_QUALIFIED], tool)) return false;
   return toolFilterMatches(allowedTools, tool);
 }

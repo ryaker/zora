@@ -48,6 +48,7 @@ const ZORA_TOOLS = [
   'github_api',
   // TypeSafe (Jev) judgments; built only for the owner's tasks (Orchestrator._typesafeToolFor).
   'typesafe_judge',
+  'classify_mail',
 ];
 
 export const OWNER_DEFAULT_TOOLS: readonly string[] = [

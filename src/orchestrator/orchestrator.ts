@@ -82,6 +82,7 @@ import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
 import { driftConfigFrom, resolveDriftJudge } from '../security/drift-scorer.js';
 import { createTypesafeTool } from '../tools/typesafe-tool.js';
+import { createClassifyMailTool } from '../tools/classify-mail-tool.js';
 import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { cardToText } from '../channels/cards/render-text.js';
@@ -263,6 +264,7 @@ export class Orchestrator {
   /** #353: posts routine results to a channel; set by the daemon once channels are up. */
   private _routineDeliverer: RoutineDeliverer | undefined;
   private _typesafeTool: CustomToolDefinition | undefined;
+  private _classifyMailTool: CustomToolDefinition | undefined;
   /** #353: one instance, so the token lookup is cached across tasks. */
   private _githubTool: CustomToolDefinition | undefined;
   /** #357: the consult_advisor tool, also used to confirm a failed check before "done". */
@@ -1690,7 +1692,9 @@ export class Orchestrator {
   private _typesafeToolFor(origin: TaskOrigin): CustomToolDefinition[] {
     if (!origin.ownerInstructed) return [];
     this._typesafeTool ??= createTypesafeTool({ network: this._policy.network });
-    return [this._typesafeTool];
+    // #399: the capped classifier for Gmail triage routines; same owner-only gate and gateway.
+    this._classifyMailTool ??= createClassifyMailTool({ network: this._policy.network });
+    return [this._typesafeTool, this._classifyMailTool];
   }
 
   /**
