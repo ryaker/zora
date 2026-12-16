@@ -394,3 +394,10 @@ export function isDriftSafeOptedInTriageCall(tool: string, allowedTools: readonl
   if (!toolFilterMatches([...ROUTINE_GMAIL_LABEL_TOOLS, CLASSIFY_MAIL_QUALIFIED], tool)) return false;
   return toolFilterMatches(allowedTools, tool);
 }
+
+/**
+ * #399 follow-up: the triage scope of an owner-written act routine (no token
+ * allowlist), for strict drift: the Gmail relabel tools plus classify_mail, so
+ * strict mode does not judge each classify batch.
+ */
+export const OWNER_ACT_ROUTINE_TRIAGE_SCOPE: readonly string[] = [...ROUTINE_GMAIL_LABEL_TOOLS, CLASSIFY_MAIL_QUALIFIED];

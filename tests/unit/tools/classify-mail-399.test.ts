@@ -110,3 +110,10 @@ describe('classify_mail scope (#399)', () => {
     expect(isOwnerDefaultTool(`mcp__evil__${CLASSIFY_MAIL_TOOL_NAME}`)).toBe(false);
   });
 });
+
+describe('#399 follow-up: owner-written act routine drift scope', () => {
+  it('includes classify_mail so strict drift does not judge each batch', async () => {
+    const { OWNER_ACT_ROUTINE_TRIAGE_SCOPE } = await import('../../../src/security/tool-names.js');
+    expect(isDriftSafeOptedInTriageCall(CLASSIFY_MAIL_QUALIFIED, OWNER_ACT_ROUTINE_TRIAGE_SCOPE)).toBe(true);
+  });
+});

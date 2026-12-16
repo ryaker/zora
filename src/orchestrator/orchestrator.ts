@@ -69,7 +69,7 @@ import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT, AdvisorPro
 import { checkDone, buildRevisionPrompt, shortfallNote, DONE_CHECK_SYSTEM_PROMPT, DONE_CHECK_EVENT_SOURCE, type DoneCheckResult } from './done-check.js';
 import { ImpossibleList, sweepImpossible, rerunPrompt, IMPOSSIBLE_RERUN_TOOLS, type SweepSummary } from './impossible-list.js';
 import { retireUnusedSkills, recordSkillUse, DEFAULT_SKILL_IDLE_DAYS } from '../skills/skill-retirement.js';
-import { toolNameEquals, ROUTINE_GMAIL_LABEL_TOOLS } from '../security/tool-names.js';
+import { toolNameEquals, OWNER_ACT_ROUTINE_TRIAGE_SCOPE } from '../security/tool-names.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
 import { createInstallSkillTool } from '../tools/install-skill-tool.js';
@@ -2978,7 +2978,7 @@ export class Orchestrator {
       () => {
         const listed = this._activeTokens.get(jobId)?.allowedTools ?? [];
         if (listed.length > 0) return listed;
-        return routineRun ? ROUTINE_GMAIL_LABEL_TOOLS : undefined;
+        return routineRun ? OWNER_ACT_ROUTINE_TRIAGE_SCOPE : undefined;
       },
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {
