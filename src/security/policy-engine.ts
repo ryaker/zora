@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import fs from 'node:fs';
 import type { ZoraPolicy, FilesystemPolicy } from '../types.js';
+import { DRIFT_MISMATCH_MAX, type DriftScorer } from './drift-scorer.js';
 import { DEFAULT_DRIFT_BLOCKING_MODE } from '../config/defaults.js';
 import type { BudgetStatus, DryRunResult } from './security-types.js';
 import type { IntentCapsuleManager } from './intent-capsule.js';
@@ -120,6 +121,7 @@ export class PolicyEngine {
 
   // ─── Intent Capsule (ASI01) ─────────────────────────────────────
   private _intentCapsuleManager?: IntentCapsuleManager;
+  private _driftScorer?: DriftScorer;
   private _auditLogger?: AuditLogger;
   /** #310: reversals recorded before a call ran, waiting for its outcome. */
   private readonly _pendingReversals = new Map<string, { reversalId: string; jobId: string; kind: string; repo?: string; baseHead?: string }>();
@@ -130,12 +132,15 @@ export class PolicyEngine {
   private _approvalQueue?: ApprovalQueue;
 
   // ─── Drift Blocking Mode (ASI02) ────────────────────────────────
-  private readonly _driftBlockingMode: 'advisory' | 'strict' | 'paranoid';
+  private _driftBlockingMode: 'advisory' | 'strict' | 'paranoid';
+  /** #394: an explicit policy.toml value always wins over the judge-dependent default. */
+  private readonly _driftModeExplicit: boolean;
 
   constructor(policy: ZoraPolicy, flagCallback?: FlagCallback) {
     this._policy = policy;
     this._homeDir = os.homedir();
     this._flagCallback = flagCallback;
+    this._driftModeExplicit = policy.drift_blocking_mode !== undefined;
     this._driftBlockingMode = policy.drift_blocking_mode ?? DEFAULT_DRIFT_BLOCKING_MODE;
   }
 
@@ -172,6 +177,50 @@ export class PolicyEngine {
   /**
    * Sets an optional IntentCapsuleManager for goal drift detection.
    */
+  /** #385: optional relevance scorer; may only clear keyword-only drift. See drift-scorer.ts. */
+  setDriftScorer(scorer: DriftScorer | undefined): void {
+    this._driftScorer = scorer;
+    // #394: enforcement is the default only when a judge can tell meaning from
+    // wording; keyword-only strict is what blocked Gmail triage. An explicit
+    // drift_blocking_mode in policy.toml is never overridden.
+    if (!this._driftModeExplicit) this._driftBlockingMode = scorer ? 'strict' : DEFAULT_DRIFT_BLOCKING_MODE;
+  }
+
+  get driftBlockingMode(): 'advisory' | 'strict' | 'paranoid' {
+    return this._driftBlockingMode;
+  }
+
+  /**
+   * #394: ask the judge about a keyword-only flag. One retry on failure; a
+   * second failure is "unavailable" and the keyword verdict stands. Audited.
+   */
+  private async _judgeDrift(toolName: string, driftAction: string, goal: string, input: Record<string, unknown>): Promise<{ cleared: boolean; unavailable: boolean }> {
+    const scorer = this._driftScorer;
+    if (!scorer) return { cleared: false, unavailable: false };
+    let scored = await scorer(goal, toolName, input);
+    if (!scored) scored = await scorer(goal, toolName, input);
+    const result = scored
+      ? { cleared: scored.score > DRIFT_MISMATCH_MAX, unavailable: false }
+      : { cleared: false, unavailable: true };
+    log.info({ sessionId: this._sessionId, driftAction, tool: toolName, score: scored?.score, ...result }, 'Goal drift judged');
+    if (this._auditLogger) {
+      try {
+        await this._auditLogger.log({
+          jobId: this._sessionId ?? 'unknown',
+          eventType: 'goal_drift',
+          timestamp: new Date().toISOString(),
+          provider: 'policy-engine',
+          toolName,
+          parameters: { judged: true, action: driftAction, score: scored?.score ?? null },
+          result,
+        });
+      } catch (err) {
+        log.error({ err }, 'could not audit drift judgement');
+      }
+    }
+    return result;
+  }
+
   setIntentCapsuleManager(manager: IntentCapsuleManager): void {
     this._intentCapsuleManager = manager;
   }
@@ -899,9 +948,25 @@ export class PolicyEngine {
           : `${toolName}: ${input['file_path'] ?? JSON.stringify(input)}`;
         const driftResult = this._intentCapsuleManager.checkDrift(driftAction, detail);
 
+        // #385/#394: keywords may only clear a call, never block one on their own
+        // word. The judge is asked lazily, at the point where the mode would act
+        // (prompt, deny), so it is never called when its answer changes nothing.
+        // It sees the goal and this call only, can only CLEAR keyword-only drift,
+        // and a failure keeps the keyword verdict and the mode (fail closed).
+        const keywordOnlyDrift = !driftResult.consistent && driftResult.keywordOnly === true;
+        let judged: { cleared: boolean; unavailable: boolean } | undefined;
+        const judgeClears = async (): Promise<boolean> => {
+          if (!keywordOnlyDrift || !this._driftScorer) return false;
+          judged ??= await this._judgeDrift(toolName, driftAction, this._intentCapsuleManager?.getActiveCapsule()?.mandate ?? '', input);
+          return judged.cleared;
+        };
+        const unavailableNote = (): string => (judged?.unavailable ? ' (the drift judge was unavailable)' : '');
+
         if (!driftResult.consistent) {
           // Flag for human review rather than blocking outright
-          if (this._flagCallback) {
+          if (this._flagCallback && await judgeClears()) {
+            log.info({ sessionId: this._sessionId, driftAction }, 'Goal drift cleared by judge');
+          } else if (this._flagCallback) {
             const approved = await this._flagCallback(
               'goal_drift',
               `Potential goal drift detected: ${driftResult.reason}. Action: ${detail}`,
@@ -952,7 +1017,10 @@ export class PolicyEngine {
               // says yes or no. bypassBlanketAllow: a blanket (auto_approve_low_risk,
               // an "allow session" reply) must never answer it, whatever the
               // flag threshold (review of #305). No approval path → deny, as before.
-              if (destructive && zoraBrowserToolName(toolName) === 'browser_open' && this._approvalQueue?.isEnabled()) {
+              const judgeCleared = destructive ? await judgeClears() : false;
+              if (judgeCleared) {
+                log.info({ sessionId: this._sessionId, driftAction }, 'Goal drift cleared by judge (strict mode)');
+              } else if (destructive && zoraBrowserToolName(toolName) === 'browser_open' && this._approvalQueue?.isEnabled()) {
                 const url = typeof input['url'] === 'string' ? input['url'] : '';
                 const ok = await this._approvalQueue.request({
                   action: 'browse_off_goal',
@@ -967,11 +1035,11 @@ export class PolicyEngine {
                 }
               } else if (destructive) {
                 log.warn({ sessionId: this._sessionId, driftAction, reason: driftResult.reason }, 'Goal drift blocked (strict mode)');
-                return { behavior: 'deny' as const, message: `Goal drift blocked (strict mode): ${driftResult.reason}` };
+                return { behavior: 'deny' as const, message: `Goal drift blocked (strict mode): ${driftResult.reason}${unavailableNote()}` };
               }
-            } else if (this._driftBlockingMode === 'paranoid') {
+            } else if (this._driftBlockingMode === 'paranoid' && !(await judgeClears())) {
               log.warn({ sessionId: this._sessionId, driftAction, reason: driftResult.reason }, 'Goal drift blocked (paranoid mode)');
-              return { behavior: 'deny' as const, message: `Goal drift blocked (paranoid mode): ${driftResult.reason}` };
+              return { behavior: 'deny' as const, message: `Goal drift blocked (paranoid mode): ${driftResult.reason}${unavailableNote()}` };
             }
             // advisory mode, or strict mode with a non-destructive action: log only
             log.warn({ sessionId: this._sessionId, driftAction, reason: driftResult.reason, mode: this._driftBlockingMode }, 'Goal drift detected — allowing');

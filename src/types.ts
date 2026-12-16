@@ -695,6 +695,14 @@ export interface ProjectConfig {
   icon?: string;
 }
 
+/** #394: `[drift]` in config.toml. */
+export interface DriftConfig {
+  /** Who judges goal drift by meaning. 'off' keeps keyword-only drift (and an advisory default mode). */
+  judge: 'ollama' | 'typesafe' | 'off';
+  /** Ollama model for the judge; default is the main Ollama provider's model. */
+  judge_model?: string;
+}
+
 export interface ZoraConfig {
   agent: AgentConfig;
   providers: ProviderConfig[];
@@ -719,6 +727,8 @@ export interface ZoraConfig {
   skills?: SkillsConfig;
   /** #298: Zora's own browser; see BrowserConfig. */
   browser?: BrowserConfig;
+  /** #394: who judges goal drift by meaning; see DriftConfig. */
+  drift?: DriftConfig;
 }
 
 /**
