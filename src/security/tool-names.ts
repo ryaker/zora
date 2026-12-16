@@ -341,6 +341,9 @@ export const ROUTINE_GMAIL_READ_TOOLS = [
 export const GMAIL_ROUTINE_TOOLS: readonly string[] = [
   ...NOTIFY_ROUTINE_TOOLS.filter((t) => !(READ_TOOL_ALIASES as readonly string[]).includes(t)),
   ...ROUTINE_GMAIL_READ_TOOLS,
+  // #399: Jev classifies threads in batches instead of the main model judging each.
+  // Zora's own tool, capped to sender/subject/snippet in triage mode (typesafe-tool.ts).
+  qualifyZoraToolName('typesafe_judge'),
 ];
 
 /**

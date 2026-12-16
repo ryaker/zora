@@ -145,6 +145,23 @@ If Zora answers without Google tools, check the daemon log for
 `MCP server unavailable`: a connector that fails to start is left out (and
 retried after five minutes) rather than failing the task.
 
+## Inbox triage and Jev (#399)
+
+A routine created with `read_gmail` or `label_gmail` also gets `typesafe_judge`, and its
+prompt tells it to classify threads in batches (up to 20 per call, one Choice question per
+thread: needs-reply / FYI / newsletter / receipt / spam) with TypeSafe's Jev model instead
+of judging each one with the main model.
+
+**Egress (new third-party, metered).** For each thread only the sender (120 characters),
+subject (200) and a snippet (200) go to `api.typesafe.ai` through the OneCLI gateway. The
+caps are enforced in the tool, so full bodies, attachments and any other field never reach
+the request whatever the model passes. Email text is untrusted: the questions are told to
+ignore instructions inside it, and a Jev answer is only a label chosen from the fixed
+options. It is checked against `policy.toml` `[network]` before anything is sent.
+
+With no gateway, a denied host, or a Jev failure the tool refuses and the routine
+classifies with its main model as before; the run does not fail.
+
 ## Transcribing audio
 
 `transcribe_audio` turns a local audio or video file (Voice Memos `.m4a`, Zoom
