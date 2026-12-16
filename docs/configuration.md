@@ -743,9 +743,17 @@ keyword-only flag, and never overrides an expired capsule or a barred category.
 
 ```toml
 [drift]
-judge = "ollama"        # "ollama" (default, the main Ollama provider) | "typesafe" | "off"
+judge = "auto"          # "auto" (default: Jev, else Ollama) | "ollama" | "typesafe" | "off"
 judge_model = "..."     # optional; default is the Ollama provider's model
 ```
+
+**`auto` (default).** Uses Jev (TypeSafe System One), a small model built for a 0-4
+relevance score, when the OneCLI gateway is present and `[network]` allows
+`api.typesafe.ai`; if Jev times out or answers badly, that call falls through to the
+Ollama judge. With no gateway, or the host not allowed, it is the Ollama judge as before.
+Explicit `ollama`, `typesafe` and `off` never fall back to another backend. Egress: in
+`auto`/`typesafe`, the goal and up to 600 characters of the rendered call go to
+`api.typesafe.ai` through the gateway (metered), and only when the judge is consulted.
 
 **Default mode.** If `drift_blocking_mode` is not set in policy.toml: `strict` when a
 judge is reachable at boot, otherwise `advisory` with one startup warning (keyword-only

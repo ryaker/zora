@@ -105,12 +105,12 @@ export function createTypesafeDriftScorer(opts: DriftScorerOptions = {}): DriftS
 // ─── #394: model judge (Ollama by default) ──────────────────────────
 
 export type { DriftConfig };
-export const DEFAULT_DRIFT_CONFIG: DriftConfig = { judge: 'ollama' };
+export const DEFAULT_DRIFT_CONFIG: DriftConfig = { judge: 'auto' };
 
 /** Unknown or malformed values fall back to the default rather than turning the judge off silently. */
 export function driftConfigFrom(raw: unknown): DriftConfig {
   const t = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const judge = t['judge'] === 'ollama' || t['judge'] === 'typesafe' || t['judge'] === 'off' ? t['judge'] : DEFAULT_DRIFT_CONFIG.judge;
+  const judge = t['judge'] === 'auto' || t['judge'] === 'ollama' || t['judge'] === 'typesafe' || t['judge'] === 'off' ? t['judge'] : DEFAULT_DRIFT_CONFIG.judge;
   const model = typeof t['judge_model'] === 'string' && t['judge_model'].trim() ? t['judge_model'].trim() : undefined;
   return { judge, ...(model ? { judge_model: model } : {}) };
 }
@@ -196,15 +196,40 @@ export async function resolveDriftJudge(
     /** Is the main Ollama provider reachable? Defaults to a /api/tags ping. */
     ollamaReachable?: (endpoint: string) => Promise<boolean>;
     gatewayPresent?: boolean;
+    /** Test seams. */
+    typesafeTransport?: TypesafeTransport;
+    fetchImpl?: typeof fetch;
   } = {},
 ): Promise<DriftJudgeResolution> {
   if (cfg.judge === 'off') return { warning: 'drift judge is off ([drift] judge = "off"): goal drift stays advisory' };
+  const proxied = deps.gatewayPresent ?? Boolean(process.env['HTTPS_PROXY'] ?? process.env['https_proxy']);
   if (cfg.judge === 'typesafe') {
-    const proxied = deps.gatewayPresent ?? Boolean(process.env['HTTPS_PROXY'] ?? process.env['https_proxy']);
     return proxied
-      ? { scorer: createTypesafeDriftScorer({ network: deps.network }) }
+      ? { scorer: createTypesafeDriftScorer({ network: deps.network, transport: deps.typesafeTransport }) }
       : { warning: 'drift judge "typesafe" needs the OneCLI gateway (HTTPS_PROXY): goal drift stays advisory' };
   }
+  if (cfg.judge === 'ollama') return resolveOllamaJudge(cfg, providers, deps);
+  // #398 auto: Jev first (meaning, not a general LLM) when the gateway is there and
+  // policy.toml [network] lets api.typesafe.ai through; Ollama as the fallback.
+  // A Jev null (timeout, non-2xx, unreadable) falls through to Ollama; explicit
+  // backends never cross over. No Ollama at boot: Jev alone, and the engine's
+  // existing retry-then-keyword-verdict rule applies.
+  const ollamaRes = await resolveOllamaJudge(cfg, providers, deps);
+  if (proxied && networkAllowsHost(deps.network, TYPESAFE_HOST)) {
+    const jev = createTypesafeDriftScorer({ network: deps.network, transport: deps.typesafeTransport });
+    const fallback = ollamaRes.scorer;
+    return { scorer: fallback ? async (g, t, i) => (await jev(g, t, i)) ?? fallback(g, t, i) : jev };
+  }
+  return ollamaRes.scorer
+    ? ollamaRes
+    : { warning: `${ollamaRes.warning ?? 'no drift judge'}; Jev (TypeSafe) is not usable either (needs the OneCLI gateway and api.typesafe.ai in [network]): goal drift stays advisory` };
+}
+
+async function resolveOllamaJudge(
+  cfg: DriftConfig,
+  providers: Array<{ type: string; enabled: boolean; endpoint?: string; model?: string }>,
+  deps: { ollamaReachable?: (endpoint: string) => Promise<boolean>; fetchImpl?: typeof fetch },
+): Promise<DriftJudgeResolution> {
   const ollama = providers.find((p) => p.type === 'ollama' && p.enabled);
   if (!ollama) return { warning: 'no enabled ollama provider for the drift judge: goal drift stays advisory' };
   const endpoint = (ollama.endpoint ?? 'http://localhost:11434').replace(/\/$/, '');
@@ -212,5 +237,5 @@ export async function resolveDriftJudge(
     try { return (await fetch(`${ep}/api/tags`, { signal: AbortSignal.timeout(3_000) })).ok; } catch { return false; }
   });
   if (!(await ping(endpoint))) return { warning: `drift judge: Ollama at ${endpoint} is not reachable: goal drift stays advisory` };
-  return { scorer: createOllamaDriftScorer({ endpoint, model: cfg.judge_model ?? ollama.model ?? DEFAULT_OLLAMA_MODEL }) };
+  return { scorer: createOllamaDriftScorer({ endpoint, model: cfg.judge_model ?? ollama.model ?? DEFAULT_OLLAMA_MODEL, fetchImpl: deps.fetchImpl }) };
 }
