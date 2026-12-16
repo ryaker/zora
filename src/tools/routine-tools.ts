@@ -145,7 +145,7 @@ export function createRoutineTools(opts: RoutineToolsOptions): CustomToolDefinit
         expires_in_days: { type: 'number', description: `Days until the routine stops by itself. Default ${DEFAULT_ROUTINE_LIFETIME_DAYS}, at most ${MAX_ROUTINE_LIFETIME_DAYS}.` },
         read_gmail: {
           type: 'boolean',
-          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft, relabel or trash; for labelling, drafting or filters use label_gmail) but cannot read local files. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
+          description: 'true only when the owner asked for a job about their email (e.g. inbox triage). Its runs can search and read Gmail (never send, draft, relabel or trash; for labelling, drafting or filters use label_gmail) but cannot read local files. Its runs also get classify_mail (Jev sorts threads into needs_reply/fyi/newsletter/receipt/promo_or_spam from sender, subject and a short snippet): tell the run to call it on batches of up to 20 threads instead of judging each one, and to fall back to its own judgment if it says unavailable. Its results are posted here, so if others can see this conversation, say so to the owner before turning it on.',
         },
         label_gmail: {
           type: 'boolean',
