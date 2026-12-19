@@ -69,7 +69,7 @@ import { createAdvisorTool, advisorJobContext, ADVISOR_SYSTEM_PROMPT, AdvisorPro
 import { checkDone, buildRevisionPrompt, shortfallNote, DONE_CHECK_SYSTEM_PROMPT, DONE_CHECK_EVENT_SOURCE, type DoneCheckResult } from './done-check.js';
 import { ImpossibleList, sweepImpossible, rerunPrompt, IMPOSSIBLE_RERUN_TOOLS, type SweepSummary } from './impossible-list.js';
 import { retireUnusedSkills, recordSkillUse, DEFAULT_SKILL_IDLE_DAYS } from '../skills/skill-retirement.js';
-import { toolNameEquals, ROUTINE_GMAIL_LABEL_TOOLS } from '../security/tool-names.js';
+import { toolNameEquals, OWNER_ACT_ROUTINE_TRIAGE_SCOPE } from '../security/tool-names.js';
 import { GraphMemoryClient, graphConfigFromEnv, OntologyExtractor, ONTOLOGY_SYSTEM_PROMPT, enrichMemoriesWithOntology } from '../memory/graph/index.js';
 import { createSkillTools } from '../tools/skill-tool.js';
 import { createInstallSkillTool } from '../tools/install-skill-tool.js';
@@ -82,6 +82,7 @@ import { createRoutineTools } from '../tools/routine-tools.js';
 import { createGithubTool } from '../tools/github-tool.js';
 import { driftConfigFrom, resolveDriftJudge } from '../security/drift-scorer.js';
 import { createTypesafeTool } from '../tools/typesafe-tool.js';
+import { createClassifyMailTool } from '../tools/classify-mail-tool.js';
 import type { RoutineDeliverer } from '../routines/routine-manager.js';
 import type { ReplyCard } from '../channels/cards/card-schema.js';
 import { cardToText } from '../channels/cards/render-text.js';
@@ -263,6 +264,7 @@ export class Orchestrator {
   /** #353: posts routine results to a channel; set by the daemon once channels are up. */
   private _routineDeliverer: RoutineDeliverer | undefined;
   private _typesafeTool: CustomToolDefinition | undefined;
+  private _classifyMailTool: CustomToolDefinition | undefined;
   /** #353: one instance, so the token lookup is cached across tasks. */
   private _githubTool: CustomToolDefinition | undefined;
   /** #357: the consult_advisor tool, also used to confirm a failed check before "done". */
@@ -1690,7 +1692,9 @@ export class Orchestrator {
   private _typesafeToolFor(origin: TaskOrigin): CustomToolDefinition[] {
     if (!origin.ownerInstructed) return [];
     this._typesafeTool ??= createTypesafeTool({ network: this._policy.network });
-    return [this._typesafeTool];
+    // #399: the capped classifier for Gmail triage routines; same owner-only gate and gateway.
+    this._classifyMailTool ??= createClassifyMailTool({ network: this._policy.network });
+    return [this._typesafeTool, this._classifyMailTool];
   }
 
   /**
@@ -2974,7 +2978,7 @@ export class Orchestrator {
       () => {
         const listed = this._activeTokens.get(jobId)?.allowedTools ?? [];
         if (listed.length > 0) return listed;
-        return routineRun ? ROUTINE_GMAIL_LABEL_TOOLS : undefined;
+        return routineRun ? OWNER_ACT_ROUTINE_TRIAGE_SCOPE : undefined;
       },
     );
     return async (tool: string, input: Record<string, unknown>, options: { signal: AbortSignal }) => {

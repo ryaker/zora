@@ -763,3 +763,14 @@ paranoid mode about to deny a destructive/unknown call, or about to ask a human)
 never in advisory mode. If the judge times out or answers badly, it is retried once;
 then the keyword verdict stands, so an outage is never "allow everything". Each judged
 call is written to the audit log (`goal_drift`, `judged: true`, score; no arguments).
+
+### Gmail triage and Jev (#399)
+
+A routine created with `read_gmail` / `label_gmail` (`reads_gmail` / `labels_gmail` in its TOML) gets
+`classify_mail` in its tool scope. It sends threads (up to 20 per call) to TypeSafe's Jev model and gets one
+label per thread from a fixed set: `needs_reply`, `fyi`, `newsletter`, `receipt`, `promo_or_spam`.
+**What leaves the machine, through the OneCLI gateway to `api.typesafe.ai` (metered):** per thread only the
+sender (120 chars), subject (200) and a snippet (300). Never a body, an attachment, a header or the thread id.
+The tool builds that state itself, so a routine cannot send more, and `typesafe_judge` (any state) is not in a
+triage routine's scope. With no gateway, a `policy.toml [network]` deny, or a Jev error, the tool says it is
+unavailable and the run classifies the threads itself, as before; the run never fails because of it.
