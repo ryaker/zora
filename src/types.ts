@@ -698,7 +698,7 @@ export interface ProjectConfig {
 /** #394: `[drift]` in config.toml. */
 export interface DriftConfig {
   /** Who judges goal drift by meaning. 'off' keeps keyword-only drift (and an advisory default mode). */
-  judge: 'ollama' | 'typesafe' | 'off';
+  judge: 'auto' | 'ollama' | 'typesafe' | 'off';
   /** Ollama model for the judge; default is the main Ollama provider's model. */
   judge_model?: string;
 }
