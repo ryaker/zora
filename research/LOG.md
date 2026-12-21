@@ -204,3 +204,16 @@
 - Ranked shortlist: nothing new. The two items from the Dec 7 round (routine/retry privilege audit; approved-equals-executed shell test) and the SDK bump check (#334) remain the queue.
 - Critique (reviewer): pending.
 - Decision issue: none.
+
+## 2026-12-21 — Weekly round: WATCHLIST releases
+- Sources: GitHub releases API for every WATCHLIST repo, read Dec 21, 2026; bodies read for OpenBot v1.3.0, OpenCode v2.6.0, Hermes v1.0.8, Claude Agent SDK v0.3.350/353; OpenClaw CHANGELOG files v2026.12.15 and .17 grepped for permission/approval/sandbox lines. Nimble MCP still 401, so 0 Nimble requests; 10 list calls plus about 8 body/file calls. OneCLI, NanoClaw and meetopenbot/openbot had no release since Dec 14. NVIDIA repo not checked.
+- Release changes:
+  1. **OpenClaw v2026.12.15–.17**: (a) sandbox requirement is kept when a task runs on a paired worker; (b) delegation lets a trusted agent start worker chats whose tool limits are their own rather than inherited from the requester; (c) approval UIs show the complete operation (command endings, approval scope, env var names); (d) meetings started outside a chat no longer inherit main chat history; (e) shared-chat participants can see why a request was refused. Relevance: **adopt-check**. (a) and (c) match the open Dec 7 items (approved-equals-executed; routine/retry privilege). (e) matches the "why allowed/refused" trace proposal from Dec 1. (b) is relevant to #233 per-job grants: it is explicit widening, so Zora should keep grants narrowing-only.
+  2. **Claude Agent SDK v0.3.348–353**: our range is `^0.3.332`. v0.3.353 fixes a `PreToolUse` callback that cannot run being reported to the model as a user refusal, and a deferred `PreToolUse` call now gets a `tool_result` saying it was not run. Relevance: **watch**. We rely on `PreToolUse` denials, so confirm in the bump check (#334) that our fail-closed hook still denies (not silently allows) in those cases.
+  3. **OpenCode v2.6.0**: Automations workbench (scripts and arguments inline, edit in place), plugin install with an approve-permissions step. Relevance: **watch**; reinforces the routines list/pause proposal.
+  4. **Hermes v1.0.8** (Referee runtime): "full notes follow in v1.1.0"; 416 PRs in a patch. Relevance: **watch**; do not upgrade the Referee until v1.1.0 notes exist.
+  5. **OpenBot v1.3.0** (self-hosting server changes, object storage), **DeepSeek Harness dsh-v0.3.0-rc.4**, **OpenAI Agents JS 0.24.0**: **ignore** this round.
+- Ranked shortlist: nothing new. Queue is unchanged: routine/retry privilege audit, approved-equals-executed shell test, SDK bump check (#334).
+- Note for Richard (plain words, not a PR flag): OneCLI had no release this week, so the Dec 7 migration note still stands and nothing needs doing now.
+- Critique (reviewer): pending.
+- Decision issue: none.
