@@ -744,7 +744,7 @@ keyword-only flag, and never overrides an expired capsule or a barred category.
 ```toml
 [drift]
 judge = "auto"          # "auto" (default: Jev, else Ollama) | "ollama" | "typesafe" | "off"
-judge_model = "..."     # optional; default is the Ollama provider's model
+judge_model = "..."     # optional /v1/systemone decision model; default nemotron-3.5-decision:8b-nvfp4 (not the chat model)
 ```
 
 **`auto` (default).** Uses Jev (TypeSafe System One), a small model built for a 0-4

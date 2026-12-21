@@ -9,6 +9,7 @@ import { IntentCapsuleManager } from '../../../src/security/intent-capsule.js';
 import {
   createOllamaDriftScorer, driftConfigFrom, resolveDriftJudge, type DriftScorer,
 } from '../../../src/security/drift-scorer.js';
+import { DEFAULT_DECISION_MODEL } from '../../../src/providers/model-defaults.js';
 import type { ZoraPolicy } from '../../../src/types.js';
 
 type Mode = 'strict' | 'advisory' | 'paranoid' | undefined;
@@ -133,8 +134,8 @@ describe('#394 resolveDriftJudge / config', () => {
     expect(driftConfigFrom({ judge: 'off', judge_model: ' q ' })).toEqual({ judge: 'off', judge_model: 'q' });
   });
   it('ollama reachable → scorer; unreachable / absent / off → warning, no scorer', async () => {
-    expect((await resolveDriftJudge({ judge: 'ollama' }, [ollama], { ollamaReachable: async () => true })).scorer).toBeTypeOf('function');
-    expect((await resolveDriftJudge({ judge: 'ollama' }, [ollama], { ollamaReachable: async () => false })).warning).toMatch(/not reachable/);
+    expect((await resolveDriftJudge({ judge: 'ollama' }, [ollama], { ollamaModels: async () => [DEFAULT_DECISION_MODEL] })).scorer).toBeTypeOf('function');
+    expect((await resolveDriftJudge({ judge: 'ollama' }, [ollama], { ollamaModels: async () => null })).warning).toMatch(/not reachable/);
     expect((await resolveDriftJudge({ judge: 'ollama' }, [], {})).warning).toMatch(/no enabled ollama/);
     expect((await resolveDriftJudge({ judge: 'off' }, [ollama], {})).scorer).toBeUndefined();
   });
@@ -144,34 +145,65 @@ describe('#394 resolveDriftJudge / config', () => {
   });
 });
 
-describe('#394 createOllamaDriftScorer', () => {
-  const reply = (content: string, ok = true) => (async () => ({ ok, status: ok ? 200 : 500, json: async () => ({ message: { content } }) })) as unknown as typeof fetch;
-  it('sends a tool-less chat with only goal and bounded call, and parses {"score":N}', async () => {
-    let body: any;
-    const f = (async (_u: string, init: any) => { body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => ({ message: { content: '{"score":3}' } }) }; }) as unknown as typeof fetch;
-    const s = createOllamaDriftScorer({ model: 'm', fetchImpl: f });
+describe('#403 createOllamaDriftScorer', () => {
+  const sys = (score: unknown, type = 'score') => JSON.stringify({ answers: { relevance: { type, score } } });
+  const reply = (body: string, ok = true) => (async () => ({ ok, status: ok ? 200 : 500, json: async () => JSON.parse(body) })) as unknown as typeof fetch;
+  it('posts the score question to /v1/systemone with only goal and bounded call, on the decision model', async () => {
+    let url = ''; let body: any;
+    const f = (async (u: string, init: any) => { url = u; body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => JSON.parse(sys(3)) }; }) as unknown as typeof fetch;
+    const s = createOllamaDriftScorer({ model: DEFAULT_DECISION_MODEL, fetchImpl: f });
     expect(await s('tidy inbox', 'label', { a: 'x'.repeat(5000) })).toEqual({ score: 3 });
+    expect(url).toBe('http://localhost:11434/v1/systemone');
+    expect(body.model).toBe('nemotron-3.5-decision:8b-nvfp4');
     expect(body.tools).toBeUndefined();
-    expect(body.format).toBe('json');
-    expect(Object.keys(JSON.parse(body.messages[1].content)).sort()).toEqual(['goal', 'tool_call']);
-    expect(body.messages[1].content.length).toBeLessThan(2800);
+    expect(Object.keys(body.state).sort()).toEqual(['goal', 'tool_call']);
+    expect(body.questions.relevance.type).toBe('score');
+    expect(body.questions.relevance.criteria).toHaveLength(5);
+    expect(JSON.stringify(body).length).toBeLessThan(3500);
   });
-  it.each([['not json'], ['{"score":9}'], ['{"score":2.5}'], ['{"score":"4"}'], ['{}']])('returns null for %s', async (c) => {
+  it.each([['{}'], [sys(9)], [sys('4')], [sys(Number.NaN)], [sys(2, 'choice')]])('returns null for %s', async (c) => {
     expect(await createOllamaDriftScorer({ model: 'm', fetchImpl: reply(c) })('g', 't', {})).toBeNull();
   });
   it('returns null on HTTP error or throw', async () => {
-    expect(await createOllamaDriftScorer({ model: 'm', fetchImpl: reply('{"score":4}', false) })('g', 't', {})).toBeNull();
+    expect(await createOllamaDriftScorer({ model: 'm', fetchImpl: reply(sys(4), false) })('g', 't', {})).toBeNull();
     expect(await createOllamaDriftScorer({ model: 'm', fetchImpl: (async () => { throw new Error('x'); }) as never })('g', 't', {})).toBeNull();
   });
 });
 
+describe('#403 decision model, not the chat model', () => {
+  const ollama = { type: 'ollama', enabled: true, model: 'deepseek-v4.1-flash:1017-cloud' };
+  it('defaults to the decision model and never the provider chat model', async () => {
+    let body: any;
+    const f = (async (_u: string, init: any) => { body = JSON.parse(init.body); return new Response(JSON.stringify({ answers: { relevance: { type: 'score', score: 2 } } })); }) as unknown as typeof fetch;
+    const r = await resolveDriftJudge({ judge: 'ollama' }, [ollama], { ollamaModels: async () => [DEFAULT_DECISION_MODEL, ollama.model], fetchImpl: f });
+    await r.scorer!('g', 't', {});
+    expect(body.model).toBe(DEFAULT_DECISION_MODEL);
+  });
+  it('judge_model overrides the default', async () => {
+    let body: any;
+    const f = (async (_u: string, init: any) => { body = JSON.parse(init.body); return new Response(JSON.stringify({ answers: { relevance: { type: 'score', score: 2 } } })); }) as unknown as typeof fetch;
+    const r = await resolveDriftJudge({ judge: 'ollama', judge_model: 'other-decision:1b' }, [ollama], { ollamaModels: async () => ['other-decision:1b'], fetchImpl: f });
+    await r.scorer!('g', 't', {});
+    expect(body.model).toBe('other-decision:1b');
+  });
+  it('not pulled: advisory with a pull hint, no silent fallback to the chat model', async () => {
+    const r = await resolveDriftJudge({ judge: 'ollama' }, [ollama], { ollamaModels: async () => [ollama.model] });
+    expect(r.scorer).toBeUndefined();
+    expect(r.warning).toMatch(/ollama pull nemotron-3\.5-decision:8b-nvfp4/);
+  });
+  it('an untagged judge_model matches :latest', async () => {
+    const r = await resolveDriftJudge({ judge: 'ollama', judge_model: 'dm' }, [ollama], { ollamaModels: async () => ['dm:latest'] });
+    expect(r.scorer).toBeTypeOf('function');
+  });
+});
+
 describe('#398 judge = "auto"', () => {
-  const ollama = { type: 'ollama', enabled: true, model: 'm' };
+  const ollama = { type: 'ollama', enabled: true, model: 'chat-model' };
   const net = { allowed_domains: ['api.typesafe.ai'], denied_domains: [] as string[] };
   const jevAnswer = (score: number) => vi.fn(async () => ({ status: 200, text: JSON.stringify({ answers: { relevance: { type: 'score', score } } }) }));
   const jevDown = () => vi.fn(async () => ({ status: 503, text: '' }));
-  const ollamaFetch = (score: number) => vi.fn(async () => new Response(JSON.stringify({ message: { content: JSON.stringify({ score }) } }))) as unknown as typeof fetch;
-  const base = { ollamaReachable: async () => true };
+  const ollamaFetch = (score: number) => vi.fn(async () => new Response(JSON.stringify({ answers: { relevance: { type: 'score', score } } }))) as unknown as typeof fetch;
+  const base = { ollamaModels: async () => [DEFAULT_DECISION_MODEL] };
 
   it('is the default config', () => {
     expect(driftConfigFrom({ judge: 'auto' })).toEqual({ judge: 'auto' });
