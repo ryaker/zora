@@ -32,3 +32,12 @@ export const DEFAULT_OLLAMA_MODEL = 'deepseek-v4.1-flash:1017-cloud';
  * executor at hard decision points; it never acts.
  */
 export const DEFAULT_ADVISOR_MODEL = 'claude-fable-5-2';
+
+/**
+ * Default model for the Ollama drift-judge fallback (#403). A small decision model
+ * served on /v1/systemone (same score schema as Jev), not a chat LLM: roles get
+ * their own models, and the main-task bake-off winner only sets DEFAULT_OLLAMA_MODEL.
+ * 7.2 GB MLX/nvfp4 build so it fits a 16 GB Mac. `[drift] judge_model` overrides it
+ * and must also be a /v1/systemone decision model.
+ */
+export const DEFAULT_DECISION_MODEL = 'nemotron-3.5-decision:8b-nvfp4';
